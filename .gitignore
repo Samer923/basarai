@@ -233,6 +233,7 @@ secrets.json
 credentials.json
 .claude/settings.local.json
 .opencode/
-.agents/
+.agents/*
+!.agents/skills/
 .specs/
 .specify
