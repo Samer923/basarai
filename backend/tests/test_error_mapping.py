@@ -64,3 +64,33 @@ def test_messages_never_leak_exception_detail():
     exc = _status_error(500, "this should not leak to users")
     _, msg = classify_provider_error(exc)
     assert "this should not leak" not in msg
+
+
+def _genai_error(code: int, message: str = "", status: str = ""):
+    from google.genai import errors
+
+    return errors.APIError(code, {"error": {"code": code, "message": message, "status": status}})
+
+
+def test_genai_404_model_not_found_is_client_error_not_server_error():
+    code, _ = classify_provider_error(
+        _genai_error(404, "Model is not found: models/x for api version v1", "NOT_FOUND")
+    )
+    assert code == "PROVIDER_CLIENT_ERROR"
+
+
+def test_genai_invalid_api_key_is_invalid_key():
+    code, _ = classify_provider_error(
+        _genai_error(400, "API key not valid. Please pass a valid API key.", "INVALID_ARGUMENT")
+    )
+    assert code == "INVALID_KEY"
+
+
+def test_genai_429_is_rate_limited():
+    code, _ = classify_provider_error(_genai_error(429, "Quota exceeded", "RESOURCE_EXHAUSTED"))
+    assert code == "RATE_LIMITED"
+
+
+def test_genai_503_is_server_error():
+    code, _ = classify_provider_error(_genai_error(503, "overloaded", "UNAVAILABLE"))
+    assert code == "PROVIDER_SERVER_ERROR"

@@ -1,4 +1,5 @@
 import httpx
+from google.genai import errors as genai_errors
 
 ERROR_USER_MESSAGES: dict[str, str] = {
     "INVALID_KEY":           "Your provider key was rejected. Please check your keys.",
@@ -12,36 +13,40 @@ ERROR_USER_MESSAGES: dict[str, str] = {
 }
 
 
+def _result(code: str) -> tuple[str, str]:
+    return (code, ERROR_USER_MESSAGES[code])
+
+
+def _classify_status(status: int, body: str) -> tuple[str, str]:
+    body = body.lower()
+    if status == 401:
+        return _result("INVALID_KEY")
+    if status == 429:
+        return _result("RATE_LIMITED")
+    if status in (400, 403) and (
+        "api key" in body or "api_key" in body or "permission" in body or "credential" in body
+    ):
+        return _result("INVALID_KEY")
+    if status in (400, 422) and ("policy" in body or "safety" in body or "blocked" in body):
+        return _result("CONTENT_POLICY")
+    if 400 <= status < 500:
+        return _result("PROVIDER_CLIENT_ERROR")
+    return _result("PROVIDER_SERVER_ERROR")
+
+
 def classify_provider_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, httpx.TimeoutException):
-        return ("TIMEOUT", ERROR_USER_MESSAGES["TIMEOUT"])
+        return _result("TIMEOUT")
 
     if isinstance(exc, (httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)):
-        return ("NETWORK", ERROR_USER_MESSAGES["NETWORK"])
+        return _result("NETWORK")
 
     if isinstance(exc, httpx.HTTPStatusError):
-        status = exc.response.status_code
-        if status == 401:
-            return ("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
-        if status == 403:
-            body = exc.response.text.lower() if exc.response is not None else ""
-            if (
-                "api key" in body
-                or "permission" in body
-                or "credential" in body
-            ):
-                return ("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
-            return ("PROVIDER_CLIENT_ERROR", ERROR_USER_MESSAGES["PROVIDER_CLIENT_ERROR"])
-        if status == 429:
-            return ("RATE_LIMITED", ERROR_USER_MESSAGES["RATE_LIMITED"])
-        if status in (400, 422):
-            body = exc.response.text.lower() if exc.response is not None else ""
-            if "policy" in body or "safety" in body or "blocked" in body:
-                return ("CONTENT_POLICY", ERROR_USER_MESSAGES["CONTENT_POLICY"])
-            return ("PROVIDER_CLIENT_ERROR", ERROR_USER_MESSAGES["PROVIDER_CLIENT_ERROR"])
-        if 400 <= status < 500:
-            return ("PROVIDER_CLIENT_ERROR", ERROR_USER_MESSAGES["PROVIDER_CLIENT_ERROR"])
-        if 500 <= status < 600:
-            return ("PROVIDER_SERVER_ERROR", ERROR_USER_MESSAGES["PROVIDER_SERVER_ERROR"])
+        body = exc.response.text if exc.response is not None else ""
+        return _classify_status(exc.response.status_code, body)
 
-    return ("PROVIDER_SERVER_ERROR", ERROR_USER_MESSAGES["PROVIDER_SERVER_ERROR"])
+    if isinstance(exc, genai_errors.APIError):
+        body = f"{exc.status or ''} {exc.message or ''}"
+        return _classify_status(exc.code, body)
+
+    return _result("PROVIDER_SERVER_ERROR")
