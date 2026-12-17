@@ -1,29 +1,21 @@
 # basarai Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-02-08
+Basar is a multi-brand app for generating on-brand social images. Users bring their own OpenAI or Gemini keys.
 
-## Active Technologies
-- Dockerfile, Bash (entrypoint); modifies Python 3.13 backend + TypeScript/Next.js 14 frontend configs + Docker (multi-stage build), tini (PID 1 init), Node.js 20, Python 3.13, uvicorn (002-dockerization)
-- N/A (no database changes) (002-dockerization)
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, Pillow 10+ (new — for logo resize), supabase-py 2.3+, Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form (003-brand-crud)
-- Supabase (PostgreSQL) for data, Supabase Storage (`brand-assets` bucket) for logos (003-brand-crud)
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, supabase-py 2.3+, httpx (async HTTP for provider validation), Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form (004-provider-keys)
-- Supabase PostgreSQL (`provider_keys` table, already migrated), Supabase Vault (encrypted key storage via RPC wrappers) (004-provider-keys)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 (frontend) + FastAPI + Pydantic 2.x (backend); shadcn/ui, Tailwind CSS, react-hook-form (not used for wizard), Lucide React, zod (frontend) (005-brand-kit)
-- Supabase PostgreSQL — `brand_kits` table (already migrated) (005-brand-kit)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, httpx (async HTTP), Pillow 10+ (post-process + watermark), **`google-genai` (NEW — official Google Gen AI SDK for Gemini image calls)**, `supabase-py` (Storage + DB + Vault RPC); shadcn/ui, Tailwind, react-hook-form, zod, lucide-react (frontend) (006-generation)
-- Supabase PostgreSQL — `generations` table (already migrated); Supabase Storage `brand-assets` bucket (public) — PNGs stored at `brands/{brandId}/generations/{generationId}.png`; Supabase Vault (read-only in this feature) — provider API keys resolved by `vault_secret_id` (006-generation)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, `supabase-py` (service client over PostgREST, incl. views); Next.js 14, `@supabase/ssr`, shadcn/ui conventions, Tailwind CSS, lucide-reac (009-admin-dashboard)
-- Existing Supabase PostgreSQL. Adds two **read-only views** (`admin_stats`, `admin_brand_overview`) over existing `profiles`, `brands`, `brand_kits`, `provider_keys`, `generations`. No table/column changes. (009-admin-dashboard)
+## Stack
 
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Next.js 14 (App Router), @supabase/ssr, @supabase/supabase-js, PyJWT, supabase-py, shadcn/ui, Tailwind CSS (001-foundation)
+- **Backend**: Python 3.13, FastAPI, Pydantic 2, `supabase-py`, httpx, Pillow, `google-genai`
+- **Frontend**: TypeScript 5, Next.js 15 (App Router), React 19, Clerk 7, Tailwind CSS, shadcn/ui conventions, zod
+- **Data**: Supabase PostgreSQL, Storage (`brand-assets` bucket) and Vault (provider keys)
+- **Auth**: Clerk (not Supabase Auth)
 
 ## Project Structure
 
 ```text
-backend/
-frontend/
-supabase/
+backend/    FastAPI app and tests
+frontend/   Next.js app
+supabase/   migrations and config
+specs/      archived feature specs (read-only history, see specs/README.md)
 ```
 
 ## Commands
@@ -36,25 +28,38 @@ cd backend && pytest && ruff check .
 cd frontend && npm run dev
 ```
 
-## Code Style
+## Project Rules
 
-Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
+These carry over from the original project constitution and still hold:
 
-## Recent Changes
-- 009-admin-dashboard: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, `supabase-py` (service client over PostgREST, incl. views); Next.js 14, `@supabase/ssr`, shadcn/ui conventions, Tailwind CSS, lucide-reac
-- 006-generation: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, httpx (async HTTP), Pillow 10+ (post-process + watermark), **`google-genai` (NEW — official Google Gen AI SDK for Gemini image calls)**, `supabase-py` (Storage + DB + Vault RPC); shadcn/ui, Tailwind, react-hook-form, zod, lucide-react (frontend)
-- 005-brand-kit: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 (frontend) + FastAPI + Pydantic 2.x (backend); shadcn/ui, Tailwind CSS, react-hook-form (not used for wizard), Lucide React, zod (frontend)
-- 004-provider-keys: Added Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, supabase-py 2.3+, httpx (async HTTP for provider validation), Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form
+- **Brand isolation**: every resource (brand kit, provider key, generation) belongs to exactly one brand, and every brand to exactly one owner. Check brand ownership server-side on every read and write; never trust a brand id from the client.
+- **Hard delete**: deleting a brand or generation removes both the database rows and the stored files. No soft delete.
+- **Key secrecy**: provider keys live only in Supabase Vault and are referenced by opaque id. Never log them, never return them to the client.
+- **Server-side providers**: only the backend calls OpenAI or Gemini, and only through their official endpoints.
+- **PNG output**: generated images are stored as PNG.
+- **Safe logs**: logs carry request ids and safe metadata only, no keys, tokens or PII.
 
-
-<!-- MANUAL ADDITIONS START -->
+A feature is done when it works for a brand with no brand kit and with a complete one, with both OpenAI and Gemini, and when any delete it adds removes both rows and stored files.
 
 ## Workflow
 
-- Feature specs live in `specs/<feature-id>/` (e.g., `specs/001-foundation/spec.md`)
-- Use speckit slash commands (`/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, `/speckit.implement`) for the full feature lifecycle
-- Feature branches follow `NNN-feature-name` convention (e.g., `002-dockerization`)
-- Always run `/speckit.analyze` after generating tasks to check cross-artifact consistency
+- Design a feature with `/grill-with-docs`. Domain terms go in `GLOSSARY.md`, and hard-to-reverse decisions go in `docs/adr/` (both created when first needed).
+- Track work as GitHub issues (see **Agent skills** below), not as spec folders.
+- Name branches by type and topic, for example `feat/agent-mcp-server` or `fix/kit-summary`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on the fork `Samer923/basarai` (always `gh -R Samer923/basarai`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
 ## Supabase
 
@@ -84,5 +89,3 @@ Supabase deprecated legacy key names. This project uses the NEW naming:
 
 - CodeRabbit is configured for PR reviews — expect automated review comments on PRs
 - Address CodeRabbit feedback in dedicated fix commits (e.g., `fix: address CodeRabbit review feedback`)
-
-<!-- MANUAL ADDITIONS END -->
