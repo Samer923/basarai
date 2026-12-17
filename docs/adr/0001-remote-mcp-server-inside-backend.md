@@ -9,5 +9,5 @@ Users want their Agents (Claude, Codex) to work with their Brands, Brand Kits an
 
 ## Consequences
 
-- The backend needs a way to authenticate Agents that is not a browser Clerk session. That choice is still open (OAuth through Clerk vs. personal access tokens).
+- The backend needs a way to authenticate Agents that is not a browser Clerk session: see ADR 0002.
 - Tool calls for a Generation block for up to about two minutes, as in the web app. If an Agent client cannot wait that long, a "start, then poll" pair of tools will be needed.

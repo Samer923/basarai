@@ -40,3 +40,7 @@ _Avoid_: API key, credential, token
 **Agent**:
 An AI assistant the **User** already uses, such as Claude or Codex, that works with their **Brands** and **Generations** on their behalf through Basar's MCP server.
 _Avoid_: Bot, integration, assistant
+
+**Agent Connection**:
+A **User**'s grant that lets one **Agent** act for them. The **User** can revoke it at any time.
+_Avoid_: Integration, link, token
