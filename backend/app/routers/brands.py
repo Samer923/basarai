@@ -202,14 +202,14 @@ async def delete_brand(
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([gen["image_path"]])
         except Exception as e:
-            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}")
+            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}", exc_info=True)
 
     # Step 2: Delete brand logo from storage
     if brand.get("logo_path"):
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([brand["logo_path"]])
         except Exception as e:
-            logger.warning(f"Failed to delete logo {brand['logo_path']}: {e}")
+            logger.warning(f"Failed to delete logo {brand['logo_path']}: {e}", exc_info=True)
 
     # Step 3: Delete Vault secrets for provider keys
     keys_result = (
@@ -222,7 +222,7 @@ async def delete_brand(
         try:
             delete_secret(key["vault_secret_id"])
         except Exception as e:
-            logger.warning(f"Failed to delete vault secret: {e}")
+            logger.warning(f"Failed to delete vault secret: {e}", exc_info=True)
 
     # Step 4: Delete the brand row (DB cascade handles related tables)
     client.table("brands").delete().eq("id", str(brand_id)).execute()
@@ -277,21 +277,21 @@ async def upload_logo(
             try:
                 client.storage.from_(settings.STORAGE_BUCKET).remove([storage_path])
             except Exception as cleanup_err:
-                logger.warning(f"Failed to clean up uploaded logo after DB error: {cleanup_err}")
+                logger.warning(f"Failed to clean up uploaded logo after DB error: {cleanup_err}", exc_info=True)
         raise
 
     if old_logo_path and old_logo_path != storage_path:
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([old_logo_path])
         except Exception as e:
-            logger.warning(f"Failed to delete old logo {old_logo_path}: {e}")
+            logger.warning(f"Failed to delete old logo {old_logo_path}: {e}", exc_info=True)
 
     if not update_result.data:
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([storage_path])
         except Exception as cleanup_err:
             logger.warning(
-                f"Failed to clean up uploaded logo after missing brand update: {cleanup_err}"
+                f"Failed to clean up uploaded logo after missing brand update: {cleanup_err}", exc_info=True
             )
         raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
 
@@ -311,7 +311,7 @@ async def delete_logo(brand_id: UUID, current_user: User = Depends(get_current_u
     try:
         client.storage.from_(settings.STORAGE_BUCKET).remove([brand["logo_path"]])
     except Exception as e:
-        logger.warning(f"Failed to delete logo from storage: {e}")
+        logger.warning(f"Failed to delete logo from storage: {e}", exc_info=True)
     client.table("brands").update({"logo_path": None}).eq(
         "id", str(brand_id)
     ).execute()

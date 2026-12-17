@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Check, Eye, EyeOff, ImagePlus, KeyRound, Palette } from 'lucide-react'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
-import { useSignIn } from '@clerk/nextjs'
+import { useSignIn } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -39,6 +39,10 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [checkingInbox, setCheckingInbox] = useState(false)
+  // Set when Clerk asks for an emailed code after the password (Device Trust on a
+  // new browser, or email-code MFA).
+  const [needsCode, setNeedsCode] = useState(false)
+  const [code, setCode] = useState('')
   const cancelFlowRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
@@ -59,6 +63,43 @@ export default function LoginPage() {
         password,
         strategy: 'password',
       })
+      if (result.status === 'complete' && result.createdSessionId) {
+        await setActive({ session: result.createdSessionId })
+        router.push('/brands')
+        router.refresh()
+        return
+      }
+      if (result.status === 'needs_second_factor' || result.status === 'needs_client_trust') {
+        const emailCodeFactor = result.supportedSecondFactors?.find(
+          (factor): factor is Extract<typeof factor, { strategy: 'email_code' }> =>
+            factor.strategy === 'email_code',
+        )
+        if (emailCodeFactor) {
+          await signIn.prepareSecondFactor({
+            strategy: 'email_code',
+            emailAddressId: emailCodeFactor.emailAddressId,
+          })
+          setCode('')
+          setNeedsCode(true)
+          return
+        }
+      }
+      setError('Unable to complete sign-in. Please try again.')
+    } catch (err) {
+      setError(clerkMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleCode(e: React.FormEvent) {
+    e.preventDefault()
+    setError(null)
+    if (!isLoaded || !signIn || !setActive) return
+    setLoading(true)
+
+    try {
+      const result = await signIn.attemptSecondFactor({ strategy: 'email_code', code })
       if (result.status === 'complete' && result.createdSessionId) {
         await setActive({ session: result.createdSessionId })
         router.push('/brands')
@@ -156,6 +197,51 @@ export default function LoginPage() {
               it in this browser to continue.
             </CardDescription>
           </CardHeader>
+        </Card>
+      ) : needsCode ? (
+        <Card className="shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-[22px] font-semibold tracking-tight">Check your email</CardTitle>
+            <CardDescription>
+              We sent a verification code to <strong className="text-foreground">{email}</strong>.
+              Enter it to finish signing in.
+            </CardDescription>
+          </CardHeader>
+          <form onSubmit={handleCode}>
+            <CardContent className="space-y-4">
+              {error && (
+                <div className="rounded-md bg-[color-mix(in_srgb,hsl(var(--destructive))_8%,white)] p-3 text-[13px] text-destructive">
+                  {error}
+                </div>
+              )}
+              <div className="space-y-2">
+                <Label htmlFor="code">Verification code</Label>
+                <Input
+                  id="code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.trim())}
+                  required
+                />
+              </div>
+            </CardContent>
+            <CardFooter className="flex flex-col gap-4">
+              <Button type="submit" size="lg" className="w-full" disabled={loading || !isLoaded}>
+                {loading ? 'Verifying…' : 'Verify and log in'}
+              </Button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNeedsCode(false)
+                  setError(null)
+                }}
+                className="text-center text-[12px] text-muted-foreground underline underline-offset-[2px]"
+              >
+                Back to login
+              </button>
+            </CardFooter>
+          </form>
         </Card>
       ) : (
         <Card className="shadow-sm">
