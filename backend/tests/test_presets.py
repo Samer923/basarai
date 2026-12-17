@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
@@ -83,19 +83,20 @@ def test_sanitize_brand_name_collapses_hyphens():
 
 
 def test_build_download_filename_example_from_spec():
-    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=timezone.utc)
+    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=UTC)
     result = build_download_filename("My Brand!", "instagram_post", dt)
     assert result == "my-brand-instagram_post-20260411-143052.png"
 
 
 def test_build_download_filename_arabic_brand():
-    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=timezone.utc)
+    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=UTC)
     result = build_download_filename("قهوة الصباح", "instagram_post", dt)
     assert result == "قهوة-الصباح-instagram_post-20260411-143052.png"
 
 
 def test_build_download_filename_converts_to_utc():
-    from datetime import timedelta, timezone as tz
+    from datetime import timedelta
+    from datetime import timezone as tz
     eastern = tz(timedelta(hours=-4))
     dt = datetime(2026, 4, 11, 10, 30, 52, tzinfo=eastern)
     result = build_download_filename("My Brand!", "instagram_post", dt)

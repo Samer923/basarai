@@ -1,9 +1,9 @@
 import asyncio
 import base64
-from binascii import Error as BinasciiError
 import json
 import logging
-from datetime import datetime, timezone
+from binascii import Error as BinasciiError
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -31,7 +31,11 @@ from app.services.presets import (
     PRESET_TO_ASPECT_RATIO,
     build_download_filename,
 )
-from app.services.prompt_composer import BrandContext, build_platform_context, compose_full_prompt
+from app.services.prompt_composer import (
+    BrandContext,
+    build_platform_context,
+    compose_full_prompt,
+)
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
 from app.services.providers.openai_image import openai_generate
@@ -117,7 +121,7 @@ def _get_brand_kit_context(brand_id: UUID, brand_name: str) -> BrandContext | No
 
 def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
     client = get_service_client()
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     client.table("generations").update(
         {
             "status": "failed",
@@ -133,7 +137,7 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
         return None
     completed_at = row["completed_at"]
     if isinstance(completed_at, str):
-        completed_at = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(completed_at)
     return build_download_filename(
         brand_name=brand_name,
         preset_identifier=row["platform_preset"],
@@ -203,7 +207,7 @@ def _decode_cursor(cursor: str) -> tuple[str, str]:
     if not isinstance(created_at, str) or not isinstance(row_id, str):
         raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
     try:
-        parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        parsed_created_at = datetime.fromisoformat(created_at)
         parsed_id = UUID(row_id)
     except ValueError:
         raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
@@ -357,7 +361,7 @@ async def generate_image(
                     ),
                     timeout=120.0,
                 )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise ProviderError(
                 "TIMEOUT",
                 "The request took too long to complete. Please try again.",
@@ -386,7 +390,7 @@ async def generate_image(
             {"content-type": "image/png", "upsert": "false"},
         )
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         updated = (
             client.table("generations")
             .update(
@@ -408,7 +412,7 @@ async def generate_image(
         except Exception:
             logger.warning(
                 "Failed to update last_used_at for key %s (non-critical)",
-                active_key["id"],
+                active_key["id"], exc_info=True,
             )
 
         row = updated.data[0] if updated.data else None
@@ -425,7 +429,7 @@ async def generate_image(
             except Exception:
                 logger.warning(
                     "Failed to re-fetch generation %s after success update",
-                    generation_id,
+                    generation_id, exc_info=True,
                 )
         if row is None:
             logger.error(
@@ -617,10 +621,10 @@ async def delete_generation(
         client.table("generations").delete().eq("id", str(generation_id)).eq(
             "brand_id", str(brand_id)
         ).execute()
-    except Exception as exc:
-        logger.error(
-            "db delete failed after storage removal brand_id=%s generation_id=%s path=%s error=%s",
-            brand_id, generation_id, image_path, exc,
+    except Exception:
+        logger.exception(
+            "db delete failed after storage removal brand_id=%s generation_id=%s path=%s",
+            brand_id, generation_id, image_path,
         )
         raise _error_response(
             502, "DELETE_FAILED",

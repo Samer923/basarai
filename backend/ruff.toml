@@ -1,0 +1,3 @@
+[lint.flake8-bugbear]
+# FastAPI declares dependencies and form fields as call defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query", "fastapi.Header"]
