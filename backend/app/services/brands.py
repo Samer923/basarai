@@ -15,7 +15,7 @@ from supabase import Client
 
 from app.config import settings
 from app.core.vault import delete_secret
-from app.models.brand import BrandListItem, BrandResponse, _validate_brand_name
+from app.models.brand import BrandListItem, BrandResponse, validate_brand_name
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def _brand_response(client: Client, row: dict) -> BrandResponse:
 
 def _clean_name(name: str) -> str:
     try:
-        return _validate_brand_name(name)
+        return validate_brand_name(name)
     except ValueError as e:
         raise ValidationError("VALIDATION_ERROR", str(e)) from e
 

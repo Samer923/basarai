@@ -3,7 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, field_validator
 
 
-def _validate_brand_name(v: str) -> str:
+def validate_brand_name(v: str) -> str:
     v = v.strip()
     if len(v) < 2 or len(v) > 120:
         raise ValueError("Brand name must be between 2 and 120 characters")
@@ -16,7 +16,7 @@ class CreateBrandRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str) -> str:
-        return _validate_brand_name(v)
+        return validate_brand_name(v)
 
 
 class UpdateBrandRequest(BaseModel):
@@ -25,7 +25,7 @@ class UpdateBrandRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str) -> str:
-        return _validate_brand_name(v)
+        return validate_brand_name(v)
 
 
 class BrandResponse(BaseModel):
