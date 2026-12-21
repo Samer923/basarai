@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from postgrest.exceptions import APIError
+from storage3.exceptions import StorageException
 
 
 def _now() -> str:
@@ -25,7 +26,8 @@ class _Query:
         self._action = "select"
         self._payload = None
         self._single = False
-        self._order: tuple[str, bool] | None = None
+        self._orders: list[tuple[str, bool]] = []
+        self._limit: int | None = None
         self._on_conflict: str | None = None
         self._negate_next = False
 
@@ -75,11 +77,23 @@ class _Query:
         self._negate_next = True
         return self
 
+    def or_(self, expression):
+        """PostgREST ``or`` filter: ``col.op.value`` terms and nested ``and(...)`` groups."""
+        return self._add(_parse_or(expression))
+
     def order(self, key, desc=False):
-        self._order = (key, desc)
+        self._orders.append((key, desc))
+        return self
+
+    def limit(self, count):
+        self._limit = count
         return self
 
     def maybe_single(self):
+        self._single = True
+        return self
+
+    def single(self):
         self._single = True
         return self
 
@@ -92,9 +106,10 @@ class _Query:
         rows = self._client.tables.setdefault(self._table, [])
         if self._action == "select":
             data = [deepcopy(row) for row in self._matching()]
-            if self._order:
-                key, desc = self._order
-                data.sort(key=lambda row: row.get(key) or "", reverse=desc)
+            for key, desc in reversed(self._orders):
+                data.sort(key=lambda row: _sortable(row.get(key)), reverse=desc)
+            if self._limit is not None:
+                data = data[: self._limit]
             if self._single:
                 if not data:
                     return None
@@ -128,6 +143,50 @@ class _Query:
         raise AssertionError(f"unsupported action {self._action}")
 
 
+def _sortable(value):
+    """Order timestamps by instant, as Postgres does, not by their text."""
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    return value
+
+
+_COMPARE = {
+    "eq": lambda a, b: a == b,
+    "lt": lambda a, b: a < b,
+    "gt": lambda a, b: a > b,
+}
+
+
+def _split_top_level(expression: str) -> list[str]:
+    parts, depth, current = [], 0, ""
+    for char in expression:
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        current += char
+    parts.append(current)
+    return parts
+
+
+def _parse_term(term: str):
+    if term.startswith("and(") and term.endswith(")"):
+        inner = [_parse_term(t) for t in _split_top_level(term[4:-1])]
+        return lambda row: all(p(row) for p in inner)
+    column, op, value = term.split(".", 2)
+    compare = _COMPARE[op]
+    return lambda row: compare(_sortable(row.get(column)), _sortable(value))
+
+
+def _parse_or(expression: str):
+    terms = [_parse_term(t) for t in _split_top_level(expression)]
+    return lambda row: any(p(row) for p in terms)
+
+
 class _Bucket:
     def __init__(self, client: "FakeSupabaseClient", bucket: str):
         self._client = client
@@ -137,7 +196,12 @@ class _Bucket:
         self._client.storage_objects[(self._bucket, path)] = data
         return SimpleNamespace(path=path)
 
+    def download(self, path):
+        return self._client.storage_objects[(self._bucket, path)]
+
     def remove(self, paths):
+        if self._client.storage_remove_error is not None:
+            raise self._client.storage_remove_error
         for path in paths:
             self._client.storage_objects.pop((self._bucket, path), None)
         return []
@@ -159,6 +223,8 @@ class _Rpc:
 
     def execute(self):
         self._client.rpc_calls.append((self._name, self._params))
+        if self._name == "read_vault_secret":
+            return SimpleNamespace(data=self._client.vault_secrets.get(self._params["secret_id"]))
         return SimpleNamespace(data=None)
 
 
@@ -167,6 +233,8 @@ class FakeSupabaseClient:
         self.tables: dict[str, list[dict]] = {}
         self.storage_objects: dict[tuple[str, str], bytes] = {}
         self.rpc_calls: list[tuple[str, dict]] = []
+        self.vault_secrets: dict[str, str] = {}
+        self.storage_remove_error: Exception | None = None
         self.storage = _Storage(self)
 
     def table(self, name: str) -> _Query:
@@ -181,6 +249,11 @@ class FakeSupabaseClient:
 
     def rows(self, table: str) -> list[dict]:
         return deepcopy(self.tables.get(table, []))
+
+    def fail_storage_removal(self, message="Storage unavailable", status=500) -> None:
+        error = StorageException(message)
+        error.message, error.status, error.code = message, status, "StorageError"
+        self.storage_remove_error = error
 
     # -- internals ---------------------------------------------------------
     def _insert(self, table: str, payload: dict) -> dict:

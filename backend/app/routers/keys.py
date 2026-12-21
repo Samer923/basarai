@@ -12,6 +12,7 @@ from app.models.provider_key import (
     ProviderKeyResponse,
     ValidateKeyResponse,
 )
+from app.services.brands import get_owned_brand_row
 from app.services.provider_validation import validate_provider_key
 
 logger = logging.getLogger(__name__)
@@ -24,21 +25,6 @@ def _error_response(status_code: int, code: str, message: str) -> HTTPException:
         status_code=status_code,
         detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
     )
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
 
 
 def _get_key_or_404(brand_id: UUID, key_id: UUID) -> dict:
@@ -75,7 +61,7 @@ async def list_keys(
     brand_id: UUID,
     current_user: User = Depends(get_current_user),
 ):
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand_row(get_service_client(), current_user.id, brand_id)
     client = get_service_client()
     result = (
         client.table("provider_keys")
@@ -94,7 +80,7 @@ async def add_key(
     body: AddKeyRequest,
     current_user: User = Depends(get_current_user),
 ):
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand_row(get_service_client(), current_user.id, brand_id)
     client = get_service_client()
 
     key_hint = body.key[-4:] if len(body.key) >= 4 else ("*" * len(body.key))
@@ -167,7 +153,7 @@ async def validate_key(
     key_id: UUID,
     current_user: User = Depends(get_current_user),
 ):
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand_row(get_service_client(), current_user.id, brand_id)
     key = _get_key_or_404(brand_id, key_id)
 
     try:
@@ -206,7 +192,7 @@ async def activate_key(
     key_id: UUID,
     current_user: User = Depends(get_current_user),
 ):
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand_row(get_service_client(), current_user.id, brand_id)
     key = _get_key_or_404(brand_id, key_id)
 
     if key["is_active"]:
@@ -257,7 +243,7 @@ async def delete_key(
     key_id: UUID,
     current_user: User = Depends(get_current_user),
 ):
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand_row(get_service_client(), current_user.id, brand_id)
     key = _get_key_or_404(brand_id, key_id)
 
     try:
