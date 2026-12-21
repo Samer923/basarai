@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from app.services.errors import (
     ConflictError,
     InternalError,
+    LimitReachedError,
     NotFoundError,
     ServiceError,
     UpstreamError,
@@ -15,6 +16,7 @@ from app.services.errors import (
 _STATUS_BY_ERROR = {
     NotFoundError: 404,
     ConflictError: 409,
+    LimitReachedError: 429,
     ValidationError: 400,
     UpstreamError: 502,
     InternalError: 500,

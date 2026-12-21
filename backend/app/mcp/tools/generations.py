@@ -92,7 +92,9 @@ def register(server: MCPServer) -> None:
           watermark (stamp the Brand logo on the image) or both. Watermark and
           both need a logo uploaded in the web app.
 
-        Each Generation is paid for with the Brand's own Provider Key.
+        Each Generation is paid for with the Brand's own Provider Key. At most 3
+        Generations started by Agents may run at once across all the User's
+        Brands; a 4th is refused until one of them finishes.
         """
         user_id = current_user_id()
         try:
