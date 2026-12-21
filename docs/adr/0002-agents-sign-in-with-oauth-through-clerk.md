@@ -10,5 +10,6 @@ An Agent must prove which User it acts for, and the backend so far only accepts 
 ## Consequences
 
 - The backend verifies a second kind of Clerk token (OAuth access tokens) next to session tokens. The session-token checks (`azp` in `CLERK_AUTHORIZED_PARTIES`, the custom `email` claim) do not apply to it, so the Agent's identity comes from the token's subject only.
+- JWT access tokens are told apart from session tokens by their `typ` (`at+jwt`), or, without it, by naming an OAuth client and carrying no session id. Unlike session tokens they need no `nbf` claim (RFC 9068 does not require it).
 - Clerk must allow Agents to register themselves as OAuth clients (dynamic client registration), and the MCP endpoint must publish its protected-resource metadata pointing at Clerk.
-- Revoking an **Agent Connection** means revoking its OAuth grant in Clerk.
+- Revoking an **Agent Connection** means revoking its OAuth grant in Clerk. It takes effect on the next request only with opaque access tokens, which the backend checks with Clerk each time; a JWT access token keeps working until it expires.

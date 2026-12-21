@@ -23,3 +23,16 @@ def resize_to_preset(
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+def downscale_preview(image_bytes: bytes, max_side: int) -> bytes:
+    """A PNG copy whose longest side is ``max_side`` pixels, keeping the aspect ratio."""
+    image = Image.open(io.BytesIO(image_bytes))
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGBA" if "A" in image.mode else "RGB")
+    scale = max_side / max(image.size)
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    image = image.resize(size, Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, format="PNG", optimize=True)
+    return out.getvalue()

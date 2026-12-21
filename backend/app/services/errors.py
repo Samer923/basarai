@@ -22,3 +22,15 @@ class ConflictError(ServiceError):
 
 class ValidationError(ServiceError):
     """The input breaks a rule, such as a Brand name length or a hex color."""
+
+
+class UpstreamError(ServiceError):
+    """A service Basar depends on failed, such as the image provider or storage."""
+
+
+class InternalError(ServiceError):
+    """Something unexpected went wrong; the message holds no details."""
+
+
+class LimitReachedError(ServiceError):
+    """The User already has as many of something running as they may have at once."""

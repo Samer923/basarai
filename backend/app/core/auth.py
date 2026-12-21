@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 
 security = HTTPBearer(auto_error=False)
 
-_jwks_client = PyJWKClient(
+# The one JWKS client for Clerk's keys, shared by web session tokens and the
+# OAuth access tokens Agents send to /mcp (app.mcp.auth).
+jwks_client = PyJWKClient(
     f"{settings.CLERK_ISSUER}/.well-known/jwks.json",
     cache_jwk_set=True,
     lifespan=3600,
@@ -101,7 +103,7 @@ def get_current_user(
     token = credentials.credentials
 
     try:
-        signing_key = _jwks_client.get_signing_key_from_jwt(token)
+        signing_key = jwks_client.get_signing_key_from_jwt(token)
     except PyJWKClientConnectionError:
         # JWKS endpoint unreachable — a real outage, not a bad token.
         logger.exception("JWKS client failed while verifying token")
