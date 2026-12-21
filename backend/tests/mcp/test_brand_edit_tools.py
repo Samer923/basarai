@@ -27,3 +27,33 @@ def test_get_brand_of_another_user_is_not_found(mcp, db):
 
     assert result["isError"] is True
     assert result["structuredContent"]["error"]["code"] == "BRAND_NOT_FOUND"
+
+
+def test_create_brand_creates_a_brand_the_user_then_lists(mcp):
+    result = mcp.call_tool("create_brand", {"name": "  Tea House  "})
+
+    assert result["isError"] is False
+    created = result["structuredContent"]
+    assert created["name"] == "Tea House"
+    assert created["kit_status"] == "not_started"
+    listed = mcp.call_tool("list_brands")["structuredContent"]["brands"]
+    assert [b["id"] for b in listed] == [created["id"]]
+
+
+def test_create_brand_refuses_a_name_the_web_app_refuses(mcp):
+    result = mcp.call_tool("create_brand", {"name": "x"})
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == {
+        "code": "VALIDATION_ERROR",
+        "message": "Brand name must be between 2 and 120 characters",
+    }
+
+
+def test_create_brand_refuses_a_name_the_user_already_has(mcp, db):
+    db.seed("brands", owner_user_id=mcp.user_id, name="Coffee Co")
+
+    result = mcp.call_tool("create_brand", {"name": "coffee co"})
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "DUPLICATE_BRAND_NAME"

@@ -40,3 +40,20 @@ def register(server: MCPServer) -> None:
             return brands.get_brand(service_client(), current_user_id(), brand_id)
         except ServiceError as e:
             return service_error_result(e)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            title="Create Brand", read_only_hint=False, destructive_hint=False, idempotent_hint=False
+        )
+    )
+    def create_brand(name: str) -> BrandResponse:
+        """Create a Brand for the User from a name.
+
+        The name is trimmed and must be 2 to 120 characters, and must differ
+        (ignoring case) from the User's other Brand names. The new Brand starts
+        with no Brand Kit and no Provider Key; Provider Keys are added in the web app.
+        """
+        try:
+            return brands.create_brand(service_client(), current_user_id(), name)
+        except ServiceError as e:
+            return service_error_result(e)
