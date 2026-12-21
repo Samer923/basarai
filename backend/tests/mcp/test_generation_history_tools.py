@@ -130,7 +130,7 @@ def test_delete_generation_removes_the_row_and_the_stored_image(mcp, db, brand):
     )
 
     assert result["isError"] is False
-    assert result["structuredContent"] == {"deleted": True, "generation_id": doomed["id"]}
+    assert result["structuredContent"] == {"deleted": True, "id": doomed["id"]}
     assert [row["id"] for row in db.rows("generations")] == [kept["id"]]
     assert db.storage_objects == {}
 

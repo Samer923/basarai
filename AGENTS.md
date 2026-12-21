@@ -35,7 +35,12 @@ Supabase deprecated legacy key names. This project uses the NEW naming:
 - HTTPS termination handled by platform; container serves HTTP only
 - Docker commands: `make up` (build+run), `make logs`, `make down`, `make health`
 - Build args (baked into JS): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
-- Runtime env (via `--env-file backend/.env`): `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `CLERK_SECRET_KEY`, `CLERK_ISSUER`, `CLERK_AUTHORIZED_PARTIES`
+- Runtime env (via `--env-file backend/.env`): `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `CLERK_SECRET_KEY`, `CLERK_ISSUER`, `CLERK_AUTHORIZED_PARTIES`, `MCP_RESOURCE_URL`, `MCP_VERIFY_AUDIENCE`, `CLERK_API_URL`
+  - `CLERK_SECRET_KEY` is read by Next.js and by the backend (verifies opaque Agent access tokens on `/mcp`)
+  - `MCP_RESOURCE_URL` must be the exact public HTTPS URL of `/mcp` (e.g. `https://<host>/mcp`), the same URL registered in Clerk (Agents → MCP servers). The default `http://localhost:3000/mcp` makes production refuse every Agent token and advertise localhost. Its host is also the only public `Host` header `/mcp` answers (DNS-rebinding protection; local hosts are allowed for the Next.js proxy)
+  - `MCP_VERIFY_AUDIENCE` stays `true` outside local experiments (the backend logs a warning when it is off)
+  - `CLERK_API_URL` defaults to `https://api.clerk.com`
+- Clerk OAuth access token format must be **Opaque** (OAuth applications → Settings) so a revoked Agent Connection is refused on its next request; JWT access tokens stay valid until they expire (up to a day)
 
 ## Code Review
 

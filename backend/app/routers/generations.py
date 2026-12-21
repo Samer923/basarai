@@ -10,6 +10,7 @@ from app.models.generation import (
     GenerationHistoryPage,
     GenerationResponse,
 )
+from app.services import generation_history
 from app.services import generations as generation_service
 
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
@@ -32,7 +33,7 @@ async def list_generation_history(
     status: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
-    return generation_service.list_generations(
+    return generation_history.list_generations(
         get_service_client(),
         current_user.id,
         brand_id,
@@ -48,7 +49,7 @@ async def get_generation_detail(
     generation_id: UUID,
     current_user: User = Depends(get_current_user),
 ) -> GenerationDetailResponse:
-    return generation_service.get_generation(
+    return generation_history.get_generation(
         get_service_client(), current_user.id, brand_id, generation_id
     )
 
@@ -59,6 +60,6 @@ async def delete_generation(
     generation_id: UUID,
     current_user: User = Depends(get_current_user),
 ) -> None:
-    generation_service.delete_generation(
+    generation_history.delete_generation(
         get_service_client(), current_user.id, brand_id, generation_id
     )

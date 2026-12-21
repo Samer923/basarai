@@ -1,13 +1,14 @@
 """Brand Kit tools."""
 
+from uuid import UUID
+
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.mcp.context import current_user_id, service_client, service_error_result
+from app.mcp.context import current_user_id, service_client
 from app.models.kit import KitResponse
 from app.services import brand_kits
-from app.services.errors import ServiceError
 
 
 class KitAnswerChanges(BaseModel):
@@ -32,17 +33,14 @@ class KitAnswerChanges(BaseModel):
 
 def register(server: MCPServer) -> None:
     @server.tool(annotations=ToolAnnotations(title="Get Brand Kit", read_only_hint=True))
-    def get_brand_kit(brand_id: str) -> KitResponse:
+    def get_brand_kit(brand_id: UUID) -> KitResponse:
         """Read a Brand's Brand Kit.
 
         Returns the answers (tagline, tone, audience, colors, avoid_words), the
         summary built from them and the status (not_started, in_progress or
         complete). Get the brand_id from list_brands.
         """
-        try:
-            return brand_kits.get_brand_kit(service_client(), current_user_id(), brand_id)
-        except ServiceError as e:
-            return service_error_result(e)
+        return brand_kits.get_brand_kit(service_client(), current_user_id(), brand_id)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -52,7 +50,7 @@ def register(server: MCPServer) -> None:
             idempotent_hint=True,
         )
     )
-    def update_brand_kit(brand_id: str, answers: KitAnswerChanges) -> KitResponse:
+    def update_brand_kit(brand_id: UUID, answers: KitAnswerChanges) -> KitResponse:
         """Fill in or change some of a Brand's Brand Kit answers.
 
         Pass only the answers to change; the others stay as they are. Set an
@@ -65,9 +63,4 @@ def register(server: MCPServer) -> None:
         changes = answers.model_dump(exclude_unset=True)
         if changes.get("colors", ...) is None:
             changes["colors"] = []
-        try:
-            return brand_kits.update_brand_kit(
-                service_client(), current_user_id(), brand_id, changes
-            )
-        except ServiceError as e:
-            return service_error_result(e)
+        return brand_kits.update_brand_kit(service_client(), current_user_id(), brand_id, changes)

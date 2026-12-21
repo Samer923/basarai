@@ -24,6 +24,13 @@ class GenerationStatusEnum(str, Enum):
     failed = "failed"
 
 
+class GenerationSourceEnum(str, Enum):
+    """Where a Generation was started: in the web app or by an Agent."""
+
+    web = "web"
+    agent = "agent"
+
+
 class PlatformPresetEnum(str, Enum):
     instagram_post = "instagram_post"
     instagram_story = "instagram_story"

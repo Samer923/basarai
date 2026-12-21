@@ -50,14 +50,19 @@ async def test_jwt_access_token_audience_may_be_a_list(make_access_token):
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"typ": "JWT"},  # a browser session token
+        # a browser session token: typ JWT, a session id, no OAuth client
+        {"typ": "JWT", "sid": "sess_123", "azp": "http://localhost:3000", "client_id": None},
+        # a session token that somehow names a client is still a session token
+        {"typ": "JWT", "sid": "sess_123"},
+        # typ JWT and no OAuth client: not an access token
+        {"typ": "JWT", "client_id": None},
         {"aud": "https://other.example.com/mcp"},
         {"aud": None},
         {"iss": "https://evil.example.com"},
         {"exp": int(time.time()) - 60},
         {"sub": None},
     ],
-    ids=["session-token", "wrong-audience", "no-audience", "wrong-issuer", "expired", "no-subject"],
+    ids=["session-token", "session-token-with-client", "jwt-without-client", "wrong-audience", "no-audience", "wrong-issuer", "expired", "no-subject"],
 )
 async def test_jwt_that_is_not_an_access_token_for_this_server_is_refused(
     make_access_token, overrides
@@ -65,6 +70,15 @@ async def test_jwt_that_is_not_an_access_token_for_this_server_is_refused(
     token = make_access_token(**{"aud": RESOURCE, **overrides})
 
     assert await _verifier().verify_token(token) is None
+
+
+@pytest.mark.parametrize("typ", ["application/at+jwt", "AT+JWT", None, "JWT"])
+async def test_jwt_access_token_is_accepted_whatever_its_typ_spelling(make_access_token, typ):
+    """RFC 9068 tokens may say at+jwt in any case, the long media type, or (some
+    issuers) leave typ out; the OAuth claims (client_id, no session id) still tell."""
+    token = make_access_token(typ=typ, aud=RESOURCE)
+
+    assert (await _verifier().verify_token(token)).subject == CLERK_SUB
 
 
 async def test_jwt_signed_by_another_key_is_refused(make_access_token):

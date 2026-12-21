@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, field_validator
 
+from app.models.generation import ProviderEnum
+
 
 def validate_brand_name(v: str) -> str:
     v = v.strip()
@@ -60,4 +62,4 @@ class BrandOverview(BaseModel):
     name: str
     kit_status: str = "not_started"
     has_active_provider_key: bool
-    active_providers: list[str]
+    active_providers: list[ProviderEnum]

@@ -264,7 +264,8 @@ def test_history_lists_terminal_generations_newest_first(web, db, brand):
         db, brand, created_at="2026-06-02T10:00:00+00:00", status="failed",
         error_code="RATE_LIMIT", error_message="Rate limit exceeded",
     )
-    _seed_generation(db, brand, created_at="2026-06-03T10:00:00+00:00", status="pending")
+    # Still running (recent): left out. A stale one would be listed as failed.
+    _seed_generation(db, brand, status="pending")
 
     response = web.get(f"/brands/{brand['id']}/generations")
 
