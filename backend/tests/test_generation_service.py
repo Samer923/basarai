@@ -7,7 +7,12 @@ from app.config import settings
 from app.core import vault
 from app.models.generation import GenerateRequest
 from app.services import generations
-from app.services.errors import InternalError, NotFoundError, UpstreamError, ValidationError
+from app.services.errors import (
+    InternalError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
 from app.services.providers.base import ProviderError, ProviderResult
 from tests.fake_supabase import FakeSupabaseClient
 

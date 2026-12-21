@@ -10,6 +10,7 @@ from app.core import vault
 from app.core.auth import User, get_current_user
 from app.main import app
 from app.routers import generations as generations_router
+from app.services import generations as generation_service
 from app.services.providers.base import ProviderError, ProviderResult
 from tests.fake_supabase import FakeSupabaseClient
 
@@ -17,7 +18,7 @@ OWNER = User(id="user-owner", email="owner@example.com")
 STRANGER = User(id="user-stranger", email="stranger@example.com")
 
 # The module whose image provider calls the web Generate flow goes through.
-PROVIDER_MODULE = generations_router
+PROVIDER_MODULE = generation_service
 
 
 def _png(size=(64, 64), color="red") -> bytes:
