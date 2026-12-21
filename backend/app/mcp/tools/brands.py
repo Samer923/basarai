@@ -57,3 +57,19 @@ def register(server: MCPServer) -> None:
             return brands.create_brand(service_client(), current_user_id(), name)
         except ServiceError as e:
             return service_error_result(e)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            title="Rename Brand", read_only_hint=False, destructive_hint=False, idempotent_hint=True
+        )
+    )
+    def rename_brand(brand_id: UUID, name: str) -> BrandResponse:
+        """Rename one of the User's Brands (brand_id from list_brands).
+
+        The same name rules as create_brand apply: trimmed, 2 to 120
+        characters, and not already used (ignoring case) by another of the User's Brands.
+        """
+        try:
+            return brands.rename_brand(service_client(), current_user_id(), brand_id, name)
+        except ServiceError as e:
+            return service_error_result(e)

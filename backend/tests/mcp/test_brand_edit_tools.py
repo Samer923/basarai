@@ -57,3 +57,33 @@ def test_create_brand_refuses_a_name_the_user_already_has(mcp, db):
 
     assert result["isError"] is True
     assert result["structuredContent"]["error"]["code"] == "DUPLICATE_BRAND_NAME"
+
+
+def test_rename_brand_renames_the_users_brand(mcp, db):
+    brand = db.seed("brands", owner_user_id=mcp.user_id, name="Coffee Co")
+
+    result = mcp.call_tool("rename_brand", {"brand_id": brand["id"], "name": "Coffee & Co"})
+
+    assert result["isError"] is False
+    assert result["structuredContent"]["name"] == "Coffee & Co"
+    reopened = mcp.call_tool("get_brand", {"brand_id": brand["id"]})["structuredContent"]
+    assert reopened["name"] == "Coffee & Co"
+
+
+def test_rename_brand_refuses_a_name_the_web_app_refuses(mcp, db):
+    brand = db.seed("brands", owner_user_id=mcp.user_id, name="Coffee Co")
+
+    result = mcp.call_tool("rename_brand", {"brand_id": brand["id"], "name": "y" * 121})
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_rename_brand_of_another_user_is_not_found(mcp, db):
+    theirs = db.seed("brands", owner_user_id="someone-else", name="Not Mine")
+
+    result = mcp.call_tool("rename_brand", {"brand_id": theirs["id"], "name": "Mine Now"})
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "BRAND_NOT_FOUND"
+    assert db.rows("brands")[0]["name"] == "Not Mine"
