@@ -106,3 +106,75 @@ def test_list_generations_refuses_an_invalid_cursor(mcp, brand):
     result = mcp.call_tool("list_generations", {"brand_id": brand["id"], "cursor": "nonsense"})
 
     assert _error_code(result) == "VALIDATION_ERROR"
+
+
+# -- delete_generation --------------------------------------------------------
+
+
+def test_delete_generation_is_offered_as_destructive_and_asks_the_user_first(mcp):
+    tool = mcp.list_tools()["delete_generation"]
+
+    assert tool["annotations"]["destructiveHint"] is True
+    assert tool["annotations"]["readOnlyHint"] is False
+    assert "ask the user" in tool["description"].lower()
+
+
+def test_delete_generation_removes_the_row_and_the_stored_image(mcp, db, brand):
+    path = f"brands/{brand['id']}/generations/img.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = b"png"
+    doomed = _seed_generation(db, brand, image_path=path)
+    kept = _seed_generation(db, brand)
+
+    result = mcp.call_tool(
+        "delete_generation", {"brand_id": brand["id"], "generation_id": doomed["id"]}
+    )
+
+    assert result["isError"] is False
+    assert result["structuredContent"] == {"deleted": True, "generation_id": doomed["id"]}
+    assert [row["id"] for row in db.rows("generations")] == [kept["id"]]
+    assert db.storage_objects == {}
+
+
+def test_delete_generation_of_another_users_brand_is_not_found(mcp, db):
+    theirs = db.seed("brands", owner_user_id="someone-else", name="Not Mine")
+    generation = _seed_generation(db, theirs)
+
+    result = mcp.call_tool(
+        "delete_generation", {"brand_id": theirs["id"], "generation_id": generation["id"]}
+    )
+
+    assert _error_code(result) == "BRAND_NOT_FOUND"
+    assert len(db.rows("generations")) == 1
+
+
+def test_delete_generation_from_another_brand_is_not_found(mcp, db, brand):
+    theirs = db.seed("brands", owner_user_id="someone-else", name="Not Mine")
+    generation = _seed_generation(db, theirs)
+
+    result = mcp.call_tool(
+        "delete_generation", {"brand_id": brand["id"], "generation_id": generation["id"]}
+    )
+
+    assert _error_code(result) == "GENERATION_NOT_FOUND"
+    assert len(db.rows("generations")) == 1
+
+
+def test_delete_generation_keeps_the_row_when_storage_fails(mcp, db, brand):
+    generation = _seed_generation(db, brand, image_path="brands/x/generations/y.png")
+    db.fail_storage_removal()
+
+    result = mcp.call_tool(
+        "delete_generation", {"brand_id": brand["id"], "generation_id": generation["id"]}
+    )
+
+    assert _error_code(result) == "STORAGE_DELETE_FAILED"
+    assert len(db.rows("generations")) == 1
+
+
+def test_delete_generation_refuses_an_id_that_is_not_a_uuid(mcp, db, brand):
+    _seed_generation(db, brand)
+
+    result = mcp.call_tool("delete_generation", {"brand_id": brand["id"], "generation_id": "x"})
+
+    assert result["isError"] is True
+    assert len(db.rows("generations")) == 1
