@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from PIL import Image
 
-from app.services import generations
+from app.services import generation_history, generations
 from app.services.errors import LimitReachedError, NotFoundError, ValidationError
 from app.services.providers.base import ProviderError
 from tests import test_generation_service as web_generation_tests
@@ -19,10 +19,10 @@ brand = web_generation_tests.brand
 
 
 async def _start_and_finish(db, brand, **overrides):
-    started, task = await generations.start_agent_generation(
+    started = await generations.start_agent_generation(
         db, OWNER, brand["id"], _request(**overrides)
     )
-    await task
+    await generations.drain_background_runs()
     return started
 
 
@@ -33,14 +33,14 @@ async def _start_and_finish(db, brand, **overrides):
 async def test_an_agent_generation_is_stored_pending_from_an_agent_and_returned_at_once(
     db, provider, brand
 ):
-    started, task = await generations.start_agent_generation(db, OWNER, brand["id"], _request())
+    started = await generations.start_agent_generation(db, OWNER, brand["id"], _request())
 
     assert started["status"] == "pending"
     [row] = db.rows("generations")
     assert (row["id"], row["source"], row["status"]) == (started["id"], "agent", "pending")
     assert provider.calls == []
 
-    await task
+    await generations.drain_background_runs()
 
     assert db.rows("generations")[0]["status"] == "succeeded"
 
@@ -176,6 +176,38 @@ async def test_a_crash_before_the_provider_call_still_ends_failed(db, provider, 
     assert "sk-openai" not in g.model_dump_json()
 
 
+@pytest.mark.asyncio
+async def test_a_key_removed_before_the_run_tells_the_agent_to_add_one_in_the_web_app(
+    db, provider, brand, monkeypatch
+):
+    real_run = generations.run_generation
+
+    async def run_after_key_removed(client, generation_id):
+        db.tables["provider_keys"] = []
+        return await real_run(client, generation_id)
+
+    monkeypatch.setattr(generations, "run_generation", run_after_key_removed)
+
+    started = await _start_and_finish(db, brand)
+
+    g = generations.get_agent_generation(db, OWNER, started["id"]).generation
+    assert (g.status, g.error_code) == ("failed", "NO_ACTIVE_KEY")
+    assert "web app" in g.error_message
+
+
+@pytest.mark.asyncio
+async def test_a_crash_tells_the_agent_to_try_again(db, provider, brand, monkeypatch):
+    def broken_secret(_secret_id):
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(generations, "read_secret", broken_secret)
+
+    started = await _start_and_finish(db, brand)
+
+    g = generations.get_agent_generation(db, OWNER, started["id"]).generation
+    assert "try again" in g.error_message.lower()
+
+
 @pytest.mark.parametrize("status", ["pending", "processing"])
 def test_a_generation_running_well_past_the_provider_timeout_is_failed(db, brand, status):
     long_ago = datetime.now(UTC) - generations.STALE_AFTER - timedelta(seconds=1)
@@ -223,9 +255,49 @@ def test_fetching_another_users_generation_is_not_found(db, brand):
 async def test_agent_generations_appear_in_the_brands_web_history(db, provider, brand):
     started = await _start_and_finish(db, brand)
 
-    page = generations.list_generations(db, OWNER, brand["id"])
+    page = generation_history.list_generations(db, OWNER, brand["id"])
 
     assert [item.id for item in page.items] == [started["id"]]
+
+
+def _long_ago():
+    return (datetime.now(UTC) - generations.STALE_AFTER - timedelta(seconds=1)).isoformat()
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+def test_a_stale_generation_nobody_fetched_shows_in_the_history_as_failed(db, brand, status):
+    row = _seed(db, brand, status=status, created_at=_long_ago())
+
+    [item] = generation_history.list_generations(db, OWNER, brand["id"]).items
+
+    assert (item.id, item.status) == (row["id"], "failed")
+    assert item.error_message
+    stored = db.rows("generations")[0]
+    assert (stored["status"], stored["error_code"]) == ("failed", "TIMEOUT")
+
+
+def test_a_generation_still_running_stays_out_of_the_history_and_keeps_running(db, brand):
+    _seed(db, brand, status="processing")
+
+    assert generation_history.list_generations(db, OWNER, brand["id"]).items == []
+    assert db.rows("generations")[0]["status"] == "processing"
+
+
+def test_listing_one_brands_history_leaves_other_brands_stale_rows_alone(db, brand):
+    other_brand = db.seed("brands", owner_user_id=OWNER, name="Tea Co", logo_path=None)
+    _seed(db, other_brand, status="pending", created_at=_long_ago())
+
+    generation_history.list_generations(db, OWNER, brand["id"])
+
+    assert db.rows("generations")[0]["status"] == "pending"
+
+
+def test_a_stale_generation_opened_in_the_web_detail_view_is_failed(db, brand):
+    row = _seed(db, brand, status="pending", created_at=_long_ago())
+
+    detail = generation_history.get_generation(db, OWNER, brand["id"], row["id"])
+
+    assert (detail.status, detail.error_code) == ("failed", "TIMEOUT")
 
 
 # -- the cap on running Agent Generations ---------------------------------------
@@ -292,8 +364,8 @@ async def test_a_finished_failed_or_stale_generation_frees_a_slot(db, provider, 
     _seed(db, brand, status="processing")
     _seed(db, brand, **freed)
 
-    started, task = await generations.start_agent_generation(db, OWNER, brand["id"], _request())
-    await task
+    started = await generations.start_agent_generation(db, OWNER, brand["id"], _request())
+    await generations.drain_background_runs()
 
     assert started["status"] == "pending"
 

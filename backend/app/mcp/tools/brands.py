@@ -6,10 +6,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
-from app.mcp.context import current_user_id, service_client, service_error_result
+from app.mcp.context import current_user_id, service_client
 from app.models.brand import BrandOverview, BrandResponse
 from app.services import brands
-from app.services.errors import ServiceError
 
 
 class BrandList(BaseModel):
@@ -26,8 +25,7 @@ def register(server: MCPServer) -> None:
         Provider Key, with the providers (openai, gemini) that have one.
         A Generation needs an active Provider Key for its provider.
         """
-        user_id = current_user_id()
-        return BrandList(brands=brands.list_brand_overviews(service_client(), user_id))
+        return BrandList(brands=brands.list_brand_overviews(service_client(), current_user_id()))
 
     @server.tool(annotations=ToolAnnotations(title="Get Brand", read_only_hint=True))
     def get_brand(brand_id: UUID) -> BrandResponse:
@@ -36,10 +34,7 @@ def register(server: MCPServer) -> None:
         Returns its name, logo URL (or null), Brand Kit status (not_started,
         in_progress or complete) and when it was created and last changed.
         """
-        try:
-            return brands.get_brand(service_client(), current_user_id(), brand_id)
-        except ServiceError as e:
-            return service_error_result(e)
+        return brands.get_brand(service_client(), current_user_id(), brand_id)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -53,10 +48,7 @@ def register(server: MCPServer) -> None:
         (ignoring case) from the User's other Brand names. The new Brand starts
         with no Brand Kit and no Provider Key; Provider Keys are added in the web app.
         """
-        try:
-            return brands.create_brand(service_client(), current_user_id(), name)
-        except ServiceError as e:
-            return service_error_result(e)
+        return brands.create_brand(service_client(), current_user_id(), name)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -69,7 +61,4 @@ def register(server: MCPServer) -> None:
         The same name rules as create_brand apply: trimmed, 2 to 120
         characters, and not already used (ignoring case) by another of the User's Brands.
         """
-        try:
-            return brands.rename_brand(service_client(), current_user_id(), brand_id, name)
-        except ServiceError as e:
-            return service_error_result(e)
+        return brands.rename_brand(service_client(), current_user_id(), brand_id, name)

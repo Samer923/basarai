@@ -1,24 +1,24 @@
-"""Generations: making a Brand's images, and browsing and deleting past ones.
+"""Generations: making a Brand's images, on the web and for Agents.
 
 Every operation that a User calls takes the signed-in User's internal id; another
-User's Brand or Generation is reported as not found.
+User's Brand or Generation is reported as not found. Browsing and deleting past
+Generations lives in ``generation_history``.
 
 Generating is split in two so that it can run in the background:
 ``start_generation`` checks the request and stores a ``pending`` Generation, and
 ``run_generation`` calls the image provider and stores the outcome. The web app
-runs both in one request through ``generate``.
+runs both in one request through ``generate``; an Agent starts one with
+``start_agent_generation`` and fetches it later with ``get_agent_generation``.
+A Generation that never finishes is recorded as failed by the stale rule
+(``STALE_AFTER``).
 """
 
 import asyncio
-import base64
-import json
 import logging
-from binascii import Error as BinasciiError
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from storage3.exceptions import StorageException
 from supabase import Client
 
 from app.config import settings
@@ -26,13 +26,10 @@ from app.core.vault import read_secret
 from app.models.generation import (
     AgentGeneration,
     GenerateRequest,
-    GenerationDetailResponse,
-    GenerationHistoryItem,
-    GenerationHistoryPage,
-    GenerationHistoryStatusEnum,
     GenerationResponse,
+    GenerationSourceEnum,
+    GenerationStatusEnum,
     LogoModeEnum,
-    ProviderEnum,
 )
 from app.services.brands import get_owned_brand_row
 from app.services.error_mapping import classify_provider_error
@@ -44,12 +41,16 @@ from app.services.errors import (
     UpstreamError,
     ValidationError,
 )
+from app.services.generation_rows import (
+    as_datetime,
+    download_filename,
+    generation_fields,
+)
 from app.services.postprocess import downscale_preview, resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
     PRESET_TO_ASPECT_RATIO,
-    build_download_filename,
 )
 from app.services.prompt_composer import (
     BrandContext,
@@ -65,61 +66,20 @@ logger = logging.getLogger(__name__)
 
 PROVIDER_TIMEOUT_SECONDS = 120.0
 
+_CRASH_MESSAGE = "Something went wrong. Please try again."
+
 # A Generation still pending or processing this long after it was created is
 # treated as failed: its background run died (for example in a server restart).
 STALE_AFTER = timedelta(minutes=10)
 
-_RUNNING_STATUSES = ("pending", "processing")
-
-SOURCE_WEB = "web"
-SOURCE_AGENT = "agent"
+_RUNNING_STATUSES = (GenerationStatusEnum.pending.value, GenerationStatusEnum.processing.value)
 
 _WATERMARK_MODES = (LogoModeEnum.watermark.value, LogoModeEnum.both.value)
 
 
-# -- shared helpers -----------------------------------------------------------
-
-
-def build_public_image_url(image_path: str | None) -> str | None:
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
-
-
-def _download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:
-    if not image_url or not row.get("completed_at"):
-        return None
-    completed_at = row["completed_at"]
-    if isinstance(completed_at, str):
-        completed_at = datetime.fromisoformat(completed_at)
-    return build_download_filename(
-        brand_name=brand_name,
-        preset_identifier=row["platform_preset"],
-        completed_at=completed_at,
-    )
-
-
 def _generation_response(row: dict, brand_name: str) -> GenerationResponse:
-    image_url = build_public_image_url(row.get("image_path"))
     return GenerationResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=image_url,
-        download_filename=_download_filename(image_url, row, brand_name),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
+        **generation_fields(row), download_filename=download_filename(row, brand_name)
     )
 
 
@@ -212,7 +172,11 @@ def start_generation(
     (LOGO_REQUIRED, NO_ACTIVE_KEY) when the Brand can't make this Generation.
     """
     _check_request(client, user_id, brand_id, request)
-    values = {**_pending_values(brand_id, request), "status": "pending", "source": SOURCE_WEB}
+    values = {
+        **_pending_values(brand_id, request),
+        "status": GenerationStatusEnum.pending.value,
+        "source": GenerationSourceEnum.web.value,
+    }
     row = client.table("generations").insert(values).execute().data[0]
     _log_started(row)
     return row
@@ -255,7 +219,7 @@ async def _call_provider(row: dict, api_key: str, prompt: str) -> ProviderResult
 def _mark_failed(client: Client, generation_id: str, code: str, message: str) -> None:
     client.table("generations").update(
         {
-            "status": "failed",
+            "status": GenerationStatusEnum.failed.value,
             "error_code": code,
             "error_message": (message or "")[:1000],
             "completed_at": datetime.now(UTC).isoformat(),
@@ -263,7 +227,7 @@ def _mark_failed(client: Client, generation_id: str, code: str, message: str) ->
     ).eq("id", generation_id).execute()
 
 
-def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
+def _mark_key_used(client: Client, key_id: str, now_iso: str) -> None:
     try:
         client.table("provider_keys").update({"last_used_at": now_iso}).eq("id", key_id).execute()
     except Exception:
@@ -273,7 +237,9 @@ def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
 async def _make_image(client: Client, row: dict, brand: dict) -> dict:
     generation_id = row["id"]
     brand_id = row["brand_id"]
-    client.table("generations").update({"status": "processing"}).eq("id", generation_id).execute()
+    client.table("generations").update(
+        {"status": GenerationStatusEnum.processing.value}
+    ).eq("id", generation_id).execute()
 
     key = _active_key(client, brand_id, row["provider"])
     brand_has_logo = bool(brand.get("logo_path"))
@@ -301,13 +267,13 @@ async def _make_image(client: Client, row: dict, brand: dict) -> dict:
 
     now_iso = datetime.now(UTC).isoformat()
     succeeded = {
-        "status": "succeeded",
+        "status": GenerationStatusEnum.succeeded.value,
         "image_path": image_path,
         "provider_request_id": result.request_id,
         "completed_at": now_iso,
     }
     updated = client.table("generations").update(succeeded).eq("id", generation_id).execute()
-    _touch_key(client, key["id"], now_iso)
+    _mark_key_used(client, key["id"], now_iso)
     logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand_id)
     if updated.data:
         return updated.data[0]
@@ -332,6 +298,8 @@ async def run_generation(client: Client, generation_id: UUID | str) -> dict:
     except (ProviderError, ValidationError) as e:
         code = e.code
         message = e.user_message if isinstance(e, ProviderError) else e.message
+        if row.get("source") == GenerationSourceEnum.agent.value:
+            message = _AGENT_MESSAGES.get(code, message)
         _mark_failed(client, generation_id, code, message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s", code, generation_id, row["brand_id"]
@@ -345,8 +313,8 @@ async def run_generation(client: Client, generation_id: UUID | str) -> dict:
             "generate pipeline unexpected error generation_id=%s brand_id=%s error_type=%s",
             generation_id, row["brand_id"], type(e).__name__,
         )
-        _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
-        raise InternalError("INTERNAL_ERROR", "Something went wrong. Please try again.") from e
+        _mark_failed(client, generation_id, "INTERNAL_ERROR", _CRASH_MESSAGE)
+        raise InternalError("INTERNAL_ERROR", _CRASH_MESSAGE) from e
 
 
 async def generate(
@@ -395,7 +363,7 @@ async def _run_in_background(client: Client, generation_id: str) -> None:
             generation_id, type(e).__name__,
         )
         try:
-            _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
+            _mark_failed(client, generation_id, "INTERNAL_ERROR", _CRASH_MESSAGE)
         except Exception:  # noqa: BLE001 - best effort; the stale rule covers it
             logger.error("could not mark generation failed generation_id=%s", generation_id)
 
@@ -434,10 +402,9 @@ def _insert_capped_agent_generation(
 
 async def start_agent_generation(
     client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
-) -> tuple[dict, asyncio.Task]:
-    """Store a ``pending`` Agent Generation and make its image in the background.
+) -> dict:
+    """Store a ``pending`` Agent Generation, make its image in the background, return the row at once.
 
-    Returns the row at once, with the background task (awaiting it is optional).
     Raises the same errors as ``start_generation``, and LimitReachedError
     (AGENT_GENERATION_LIMIT_REACHED) while the User already has
     ``AGENT_RUNNING_LIMIT`` Agent Generations running, across all their Brands.
@@ -454,7 +421,13 @@ async def start_agent_generation(
     task = asyncio.get_running_loop().create_task(_run_in_background(client, row["id"]))
     _background_runs.add(task)
     task.add_done_callback(_background_runs.discard)
-    return row, task
+    return row
+
+
+async def drain_background_runs() -> None:
+    """Wait for every background run still going (tests use it to await the outcome)."""
+    while _background_runs:
+        await asyncio.gather(*_background_runs, return_exceptions=True)
 
 
 def stale_before(now: datetime | None = None) -> datetime:
@@ -462,26 +435,23 @@ def stale_before(now: datetime | None = None) -> datetime:
     return (now or datetime.now(UTC)) - STALE_AFTER
 
 
-def _is_stale(row: dict) -> bool:
-    if row["status"] not in _RUNNING_STATUSES:
-        return False
-    created_at = row["created_at"]
-    if isinstance(created_at, str):
-        created_at = datetime.fromisoformat(created_at)
-    return created_at < stale_before()
-
-
-def _fail_stale(client: Client, row: dict) -> dict:
-    failed = {
-        "status": "failed",
+def _stale_failure() -> dict:
+    return {
+        "status": GenerationStatusEnum.failed.value,
         "error_code": "TIMEOUT",
         "error_message": "The Generation did not finish in time. Please start it again.",
         "completed_at": datetime.now(UTC).isoformat(),
     }
+
+
+def fail_if_stale(client: Client, row: dict) -> dict:
+    """The row, recorded as failed (TIMEOUT) first if it is a stale running Generation."""
+    if row["status"] not in _RUNNING_STATUSES or as_datetime(row["created_at"]) >= stale_before():
+        return row
     # Only while still running, so a run that just finished keeps its outcome.
     updated = (
         client.table("generations")
-        .update(failed)
+        .update(_stale_failure())
         .eq("id", row["id"])
         .in_("status", list(_RUNNING_STATUSES))
         .execute()
@@ -490,6 +460,22 @@ def _fail_stale(client: Client, row: dict) -> dict:
     if updated.data:
         return updated.data[0]
     return client.table("generations").select("*").eq("id", row["id"]).single().execute().data
+
+
+def fail_stale_generations(client: Client, brand_id: UUID | str) -> None:
+    """Record every stale running Generation of the Brand as failed (TIMEOUT)."""
+    updated = (
+        client.table("generations")
+        .update(_stale_failure())
+        .eq("brand_id", str(brand_id))
+        .in_("status", list(_RUNNING_STATUSES))
+        .lt("created_at", stale_before().isoformat())
+        .execute()
+    )
+    if updated.data:
+        logger.info(
+            "generations stale marked failed brand_id=%s count=%d", brand_id, len(updated.data)
+        )
 
 
 @dataclass
@@ -532,243 +518,8 @@ def get_agent_generation(
     except NotFoundError:
         raise not_found from None
 
-    if _is_stale(row):
-        row = _fail_stale(client, row)
-    image_url = build_public_image_url(row.get("image_path"))
-    generation = AgentGeneration(
-        id=row["id"],
-        brand_id=row["brand_id"],
-        status=row["status"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        image_url=image_url,
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
-    preview = _preview(client, row["image_path"]) if row["status"] == "succeeded" else None
+    row = fail_if_stale(client, row)
+    generation = AgentGeneration(**generation_fields(row), brand_id=row["brand_id"])
+    succeeded = row["status"] == GenerationStatusEnum.succeeded.value
+    preview = _preview(client, row["image_path"]) if succeeded else None
     return FetchedGeneration(generation=generation, preview_png=preview)
-
-
-# -- history ------------------------------------------------------------------
-
-HISTORY_PAGE_SIZE = 24
-
-PROMPT_EXCERPT_LENGTH = 120
-
-_HISTORY_STATUSES = {s.value for s in GenerationHistoryStatusEnum}
-_HISTORY_PROVIDERS = {p.value for p in ProviderEnum}
-
-
-def _prompt_excerpt(prompt: str) -> str:
-    if len(prompt) <= PROMPT_EXCERPT_LENGTH:
-        return prompt
-    return prompt[: PROMPT_EXCERPT_LENGTH - 1].rstrip() + "…"
-
-
-def _encode_cursor(created_at: str, row_id: str) -> str:
-    payload = json.dumps({"c": created_at, "i": row_id}, separators=(",", ":"))
-    return base64.urlsafe_b64encode(payload.encode()).decode()
-
-
-def _decode_cursor(cursor: str) -> tuple[str, str]:
-    invalid = ValidationError("VALIDATION_ERROR", "Invalid cursor")
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-    except (BinasciiError, UnicodeDecodeError, json.JSONDecodeError):
-        raise invalid from None
-    if not isinstance(payload, dict):
-        raise invalid
-    created_at, row_id = payload.get("c"), payload.get("i")
-    if not isinstance(created_at, str) or not isinstance(row_id, str):
-        raise invalid
-    try:
-        return datetime.fromisoformat(created_at).isoformat(), str(UUID(row_id))
-    except ValueError:
-        raise invalid from None
-
-
-def _history_item(row: dict) -> GenerationHistoryItem:
-    return GenerationHistoryItem(
-        id=row["id"],
-        prompt_excerpt=_prompt_excerpt(row["prompt"]),
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=build_public_image_url(row.get("image_path")),
-        error_message=row.get("error_message") if row.get("status") == "failed" else None,
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
-
-
-def list_generations(
-    client: Client,
-    user_id: str,
-    brand_id: UUID | str,
-    *,
-    provider: str | None = None,
-    status: str | None = None,
-    cursor: str | None = None,
-) -> GenerationHistoryPage:
-    """A page of the Brand's finished Generations, newest first.
-
-    ``status`` filters by outcome (succeeded or failed) and ``provider`` by image
-    provider; pass a page's ``next_cursor`` back as ``cursor`` for the next page.
-    """
-    get_owned_brand_row(client, user_id, brand_id)
-    if provider is not None and provider not in _HISTORY_PROVIDERS:
-        raise ValidationError("VALIDATION_ERROR", f"Invalid provider filter: {provider}")
-    if status is not None and status not in _HISTORY_STATUSES:
-        raise ValidationError("VALIDATION_ERROR", f"Invalid status filter: {status}")
-
-    query = (
-        client.table("generations")
-        .select("*")
-        .eq("brand_id", str(brand_id))
-        .in_("status", ["succeeded", "failed"])
-    )
-    if provider:
-        query = query.eq("provider", provider)
-    if status:
-        query = query.eq("status", status)
-    if cursor:
-        cursor_created_at, cursor_id = _decode_cursor(cursor)
-        query = query.or_(
-            f"created_at.lt.{cursor_created_at},"
-            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
-        )
-    rows = (
-        query.order("created_at", desc=True)
-        .order("id", desc=True)
-        .limit(HISTORY_PAGE_SIZE + 1)
-        .execute()
-        .data
-        or []
-    )
-
-    has_next = len(rows) > HISTORY_PAGE_SIZE
-    rows = rows[:HISTORY_PAGE_SIZE]
-    next_cursor = _encode_cursor(rows[-1]["created_at"], rows[-1]["id"]) if has_next else None
-    logger.info(
-        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand_id, provider, status, bool(cursor), len(rows), has_next,
-    )
-    return GenerationHistoryPage(
-        items=[_history_item(row) for row in rows],
-        next_cursor=next_cursor,
-        page_size=HISTORY_PAGE_SIZE,
-    )
-
-
-# -- one Generation -----------------------------------------------------------
-
-
-def _owned_generation_row(
-    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
-) -> tuple[dict, dict]:
-    brand = get_owned_brand_row(client, user_id, brand_id)
-    result = (
-        client.table("generations")
-        .select("*")
-        .eq("id", str(generation_id))
-        .eq("brand_id", str(brand_id))
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise NotFoundError("GENERATION_NOT_FOUND", "Generation not found")
-    return brand, result.data
-
-
-def get_generation(
-    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
-) -> GenerationDetailResponse:
-    """One finished Generation of the Brand; an unfinished one is not found."""
-    brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
-    if row["status"] not in _HISTORY_STATUSES:
-        raise NotFoundError("GENERATION_NOT_FOUND", "Generation not found")
-    logger.info(
-        "history detail brand_id=%s generation_id=%s status=%s",
-        brand_id, generation_id, row["status"],
-    )
-    image_url = build_public_image_url(row.get("image_path"))
-    return GenerationDetailResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        provider_request_id=row.get("provider_request_id"),
-        image_url=image_url,
-        download_filename=_download_filename(image_url, row, brand["name"]),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
-
-
-def _is_already_missing(exc: StorageException) -> bool:
-    status_code = str(getattr(exc, "status", ""))
-    error_code = str(getattr(exc, "code", "")).lower()
-    message = str(getattr(exc, "message", str(exc))).lower()
-    return (
-        status_code == "404"
-        or error_code in {"not_found", "notfound", "object_not_found", "objectnotfound"}
-        or "not found" in message
-        or "does not exist" in message
-    )
-
-
-def delete_generation(
-    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
-) -> None:
-    """Delete a Generation's stored image, then its row."""
-    _brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
-
-    # The image goes first so that a deleted image is never left publicly
-    # reachable. If the row delete then fails, a retry heals it: removing an
-    # already-missing image is not an error.
-    image_path = row.get("image_path")
-    if image_path:
-        try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
-        except StorageException as exc:
-            if not _is_already_missing(exc):
-                logger.warning(
-                    "storage delete failed brand_id=%s generation_id=%s path=%s error=%s",
-                    brand_id, generation_id, image_path, exc,
-                )
-                raise UpstreamError(
-                    "STORAGE_DELETE_FAILED", "Failed to delete stored image. Please try again."
-                ) from exc
-
-    try:
-        client.table("generations").delete().eq("id", str(generation_id)).eq(
-            "brand_id", str(brand_id)
-        ).execute()
-    except Exception as exc:
-        logger.exception(
-            "db delete failed after storage removal brand_id=%s generation_id=%s path=%s",
-            brand_id, generation_id, image_path,
-        )
-        raise UpstreamError(
-            "DELETE_FAILED", "Failed to delete the generation. Please try again."
-        ) from exc
-
-    logger.info("generation deleted brand_id=%s generation_id=%s", brand_id, generation_id)

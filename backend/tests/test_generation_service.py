@@ -8,7 +8,7 @@ from PIL import Image
 from app.config import settings
 from app.core import vault
 from app.models.generation import GenerateRequest
-from app.services import generations
+from app.services import generation_history, generations
 from app.services.errors import (
     InternalError,
     NotFoundError,
@@ -271,9 +271,10 @@ def test_history_lists_only_finished_generations_newest_first(db, brand):
         db, brand, created_at="2026-06-02T10:00:00+00:00", status="failed",
         error_code="RATE_LIMIT", error_message="Rate limit exceeded",
     )
-    _seed_generation(db, brand, created_at="2026-06-03T10:00:00+00:00", status="processing")
+    # Still running (recent): left out. A stale one would be listed as failed.
+    _seed_generation(db, brand, status="processing")
 
-    page = generations.list_generations(db, OWNER, brand["id"])
+    page = generation_history.list_generations(db, OWNER, brand["id"])
 
     assert [item.id for item in page.items] == [new["id"], old["id"]]
     assert page.items[0].error_message == "Rate limit exceeded"
@@ -290,7 +291,7 @@ def test_history_pages_through_every_generation_once(db, brand):
 
     seen, cursor = [], None
     while True:
-        page = generations.list_generations(db, OWNER, brand["id"], cursor=cursor)
+        page = generation_history.list_generations(db, OWNER, brand["id"], cursor=cursor)
         seen += [item.id for item in page.items]
         cursor = page.next_cursor
         if cursor is None:
@@ -305,8 +306,8 @@ def test_history_filters_by_provider_and_outcome(db, brand):
     _seed_generation(db, brand, provider="openai")
     gemini_failed = _seed_generation(db, brand, provider="gemini", status="failed")
 
-    succeeded = generations.list_generations(db, OWNER, brand["id"], provider="gemini", status="succeeded")
-    failed = generations.list_generations(db, OWNER, brand["id"], status="failed")
+    succeeded = generation_history.list_generations(db, OWNER, brand["id"], provider="gemini", status="succeeded")
+    failed = generation_history.list_generations(db, OWNER, brand["id"], status="failed")
 
     assert [item.id for item in succeeded.items] == [gemini_ok["id"]]
     assert [item.id for item in failed.items] == [gemini_failed["id"]]
@@ -315,7 +316,7 @@ def test_history_filters_by_provider_and_outcome(db, brand):
 def test_history_shows_a_prompt_excerpt(db, brand):
     _seed_generation(db, brand, prompt="word " * 100)
 
-    [item] = generations.list_generations(db, OWNER, brand["id"]).items
+    [item] = generation_history.list_generations(db, OWNER, brand["id"]).items
 
     assert len(item.prompt_excerpt) == 120
     assert item.prompt_excerpt.endswith("…")
@@ -342,7 +343,7 @@ def _cursor(payload) -> str:
 )
 def test_history_refuses_an_unknown_filter_or_cursor(db, brand, filters):
     with pytest.raises(ValidationError) as exc:
-        generations.list_generations(db, OWNER, brand["id"], **filters)
+        generation_history.list_generations(db, OWNER, brand["id"], **filters)
 
     assert exc.value.code == "VALIDATION_ERROR"
 
@@ -351,7 +352,7 @@ def test_history_of_another_users_brand_is_not_found(db, brand):
     _seed_generation(db, brand)
 
     with pytest.raises(NotFoundError) as exc:
-        generations.list_generations(db, STRANGER, brand["id"])
+        generation_history.list_generations(db, STRANGER, brand["id"])
 
     assert exc.value.code == "BRAND_NOT_FOUND"
 
@@ -362,7 +363,7 @@ def test_history_of_another_users_brand_is_not_found(db, brand):
 def test_detail_returns_a_finished_generation(db, brand):
     row = _seed_generation(db, brand, image_path=f"brands/{brand['id']}/generations/x.png")
 
-    detail = generations.get_generation(db, OWNER, brand["id"], row["id"])
+    detail = generation_history.get_generation(db, OWNER, brand["id"], row["id"])
 
     assert detail.id == row["id"]
     assert detail.provider_request_id == "req_abc"
@@ -373,7 +374,7 @@ def test_detail_returns_a_finished_generation(db, brand):
 def test_detail_of_a_failed_generation_has_its_error_and_no_download(db, brand):
     row = _seed_generation(db, brand, status="failed", error_code="RATE_LIMIT", error_message="Slow down")
 
-    detail = generations.get_generation(db, OWNER, brand["id"], row["id"])
+    detail = generation_history.get_generation(db, OWNER, brand["id"], row["id"])
 
     assert (detail.error_code, detail.error_message) == ("RATE_LIMIT", "Slow down")
     assert detail.image_url is None
@@ -385,7 +386,7 @@ def test_detail_of_an_unfinished_generation_is_not_found(db, brand, status):
     row = _seed_generation(db, brand, status=status)
 
     with pytest.raises(NotFoundError) as exc:
-        generations.get_generation(db, OWNER, brand["id"], row["id"])
+        generation_history.get_generation(db, OWNER, brand["id"], row["id"])
 
     assert exc.value.code == "GENERATION_NOT_FOUND"
 
@@ -394,7 +395,7 @@ def test_detail_of_another_users_generation_is_not_found(db, brand):
     row = _seed_generation(db, brand)
 
     with pytest.raises(NotFoundError) as exc:
-        generations.get_generation(db, STRANGER, brand["id"], row["id"])
+        generation_history.get_generation(db, STRANGER, brand["id"], row["id"])
 
     assert exc.value.code == "BRAND_NOT_FOUND"
 
@@ -404,7 +405,7 @@ def test_detail_of_a_generation_in_another_brand_is_not_found(db, brand):
     row = _seed_generation(db, other)
 
     with pytest.raises(NotFoundError) as exc:
-        generations.get_generation(db, OWNER, brand["id"], row["id"])
+        generation_history.get_generation(db, OWNER, brand["id"], row["id"])
 
     assert exc.value.code == "GENERATION_NOT_FOUND"
 
@@ -418,7 +419,7 @@ def test_delete_removes_the_row_and_the_stored_image(db, brand):
     row = _seed_generation(db, brand, image_path=path)
     kept = _seed_generation(db, brand)
 
-    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert [r["id"] for r in db.rows("generations")] == [kept["id"]]
     assert _stored(db, path) is None
@@ -427,7 +428,7 @@ def test_delete_removes_the_row_and_the_stored_image(db, brand):
 def test_delete_a_failed_generation_without_an_image(db, brand):
     row = _seed_generation(db, brand, status="failed", image_path=None)
 
-    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert db.rows("generations") == []
 
@@ -436,7 +437,7 @@ def test_delete_when_the_image_is_already_gone_still_removes_the_row(db, brand):
     row = _seed_generation(db, brand, image_path="brands/x/generations/x.png")
     db.fail_storage_removal("Object not found", status=404)
 
-    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert db.rows("generations") == []
 
@@ -446,7 +447,7 @@ def test_delete_when_storage_fails_keeps_the_row(db, brand):
     db.fail_storage_removal()
 
     with pytest.raises(UpstreamError) as exc:
-        generations.delete_generation(db, OWNER, brand["id"], row["id"])
+        generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert exc.value.code == "STORAGE_DELETE_FAILED"
     assert len(db.rows("generations")) == 1
@@ -458,7 +459,7 @@ def test_delete_another_users_generation_is_not_found(db, brand):
     row = _seed_generation(db, brand, image_path=path)
 
     with pytest.raises(NotFoundError):
-        generations.delete_generation(db, STRANGER, brand["id"], row["id"])
+        generation_history.delete_generation(db, STRANGER, brand["id"], row["id"])
 
     assert len(db.rows("generations")) == 1
     assert _stored(db, path) is not None
@@ -466,6 +467,6 @@ def test_delete_another_users_generation_is_not_found(db, brand):
 
 def test_delete_a_missing_generation_is_not_found(db, brand):
     with pytest.raises(NotFoundError) as exc:
-        generations.delete_generation(db, OWNER, brand["id"], "00000000-0000-0000-0000-000000000009")
+        generation_history.delete_generation(db, OWNER, brand["id"], "00000000-0000-0000-0000-000000000009")
 
     assert exc.value.code == "GENERATION_NOT_FOUND"

@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel
 
-from app.mcp.context import current_user_id, service_client, service_error_result
+from app.mcp.context import current_user_id, service_client, validation_error
 from app.models.generation import (
     GenerateRequest,
     GenerationStatusEnum,
@@ -21,7 +21,6 @@ from app.models.generation import (
     ProviderEnum,
 )
 from app.services import generations
-from app.services.errors import ServiceError, ValidationError
 from app.services.presets import PLATFORM_PRESETS
 
 
@@ -41,16 +40,10 @@ class StartedGeneration(BaseModel):
     status: GenerationStatusEnum
 
 
-def _request_error(error: pydantic.ValidationError) -> ValidationError:
-    first = error.errors()[0]
-    field = ".".join(str(part) for part in first["loc"]) or "request"
-    return ValidationError("VALIDATION_ERROR", f"{field}: {first['msg']}")
-
-
 def register(server: MCPServer) -> None:
     @server.tool(annotations=ToolAnnotations(title="List Platform Presets", read_only_hint=True))
     def list_platform_presets() -> PlatformPresetList:
-        """List the Platform Presets: the image sizes a Generation can be made in.
+        """List the Platform Presets: named targets, such as an Instagram post or story, that fix a Generation's size and shape.
 
         Each has an id (pass it as platform_preset to start_generation), a name
         such as "Instagram Story" and its width and height in pixels.
@@ -96,19 +89,15 @@ def register(server: MCPServer) -> None:
         Generations started by Agents may run at once across all the User's
         Brands; a 4th is refused until one of them finishes.
         """
-        user_id = current_user_id()
         try:
             request = GenerateRequest(
                 prompt=prompt, provider=provider, platform_preset=platform_preset, logo_mode=logo_mode
             )
         except pydantic.ValidationError as e:
-            return service_error_result(_request_error(e))
-        try:
-            row, _task = await generations.start_agent_generation(
-                service_client(), user_id, brand_id, request
-            )
-        except ServiceError as e:
-            return service_error_result(e)
+            raise validation_error(e) from None
+        row = await generations.start_agent_generation(
+            service_client(), current_user_id(), brand_id, request
+        )
         return StartedGeneration(id=row["id"], status=row["status"])
 
     @server.tool(annotations=ToolAnnotations(title="Get a Generation", read_only_hint=True))
@@ -123,11 +112,9 @@ def register(server: MCPServer) -> None:
           height, provider, model, created_at, completed_at).
         - failed: error_code and error_message, which says what the User can do.
         """
-        user_id = current_user_id()
-        try:
-            fetched = generations.get_agent_generation(service_client(), user_id, generation_id)
-        except ServiceError as e:
-            return service_error_result(e)
+        fetched = generations.get_agent_generation(
+            service_client(), current_user_id(), generation_id
+        )
         meta = fetched.generation.model_dump(mode="json")
         content: list[ImageContent | TextContent] = []
         if fetched.preview_png is not None:

@@ -103,9 +103,7 @@ def test_a_wrong_answer_is_refused_naming_it_and_why_and_nothing_changes(mcp, db
     )
 
     assert result["isError"] is True
-    assert result["structuredContent"]["error"] == {
-        "code": "VALIDATION_ERROR",
-        "message": "colors: Invalid hex color: red",
-    }
+    error = result["structuredContent"]["error"]
+    assert (error["code"], error["message"]) == ("VALIDATION_ERROR", "colors: Invalid hex color: red")
     kit = mcp.call_tool("get_brand_kit", {"brand_id": brand["id"]})["structuredContent"]
     assert kit["answers"]["tagline"] == "Kept"

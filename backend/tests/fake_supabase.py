@@ -70,6 +70,9 @@ class _Query:
         values = list(values)
         return self._add(lambda row: row.get(key) in values)
 
+    def lt(self, key, value):
+        return self._add(lambda row: row.get(key) is not None and _sortable(row[key]) < _sortable(value))
+
     def is_(self, key, value):
         expected = None if value == "null" else value
         return self._add(lambda row: row.get(key) is expected)
@@ -235,6 +238,8 @@ class _Rpc:
 
     def _insert_capped_agent_generation(self) -> list[dict]:
         """Mirrors supabase/migrations/00019: count the owner's running Agent rows, then insert.
+
+        The SQL function in 00019 is the source of truth; change this copy with it.
 
         The fake runs one call at a time, so it needs no stand-in for the advisory lock.
         """

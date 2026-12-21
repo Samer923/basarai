@@ -6,19 +6,18 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
-from app.mcp.context import current_user_id, service_client, service_error_result
+from app.mcp.context import current_user_id, service_client
 from app.models.generation import (
     GenerationHistoryPage,
     GenerationHistoryStatusEnum,
     ProviderEnum,
 )
-from app.services import generations
-from app.services.errors import ServiceError
+from app.services import generation_history
 
 
 class DeletedGeneration(BaseModel):
     deleted: bool
-    generation_id: str
+    id: str
 
 
 def register(server: MCPServer) -> None:
@@ -34,22 +33,18 @@ def register(server: MCPServer) -> None:
         Each item has the Generation's id, a prompt excerpt, provider, model,
         Platform Preset, size, Logo Mode, outcome (status: succeeded or failed),
         the image URL when it succeeded and the error message when it failed.
-        Filter by ``outcome`` and ``provider`` (openai, gemini). When
+        Filter by ``outcome`` (matches each item's status) and ``provider`` (openai, gemini). When
         ``next_cursor`` is set, pass it back as ``cursor`` with the same filters
         for the next page.
         """
-        user_id = current_user_id()
-        try:
-            return generations.list_generations(
-                service_client(),
-                user_id,
-                brand_id,
-                provider=provider.value if provider else None,
-                status=outcome.value if outcome else None,
-                cursor=cursor,
-            )
-        except ServiceError as e:
-            return service_error_result(e)
+        return generation_history.list_generations(
+            service_client(),
+            current_user_id(),
+            brand_id,
+            provider=provider.value if provider else None,
+            status=outcome.value if outcome else None,
+            cursor=cursor,
+        )
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -63,9 +58,7 @@ def register(server: MCPServer) -> None:
         want this Generation deleted, naming it (for example by its prompt
         excerpt and date), and only call it once they have said yes.
         """
-        user_id = current_user_id()
-        try:
-            generations.delete_generation(service_client(), user_id, brand_id, generation_id)
-        except ServiceError as e:
-            return service_error_result(e)
-        return DeletedGeneration(deleted=True, generation_id=str(generation_id))
+        generation_history.delete_generation(
+            service_client(), current_user_id(), brand_id, generation_id
+        )
+        return DeletedGeneration(deleted=True, id=str(generation_id))

@@ -44,10 +44,10 @@ def test_create_brand_refuses_a_name_the_web_app_refuses(mcp):
     result = mcp.call_tool("create_brand", {"name": "x"})
 
     assert result["isError"] is True
-    assert result["structuredContent"]["error"] == {
-        "code": "VALIDATION_ERROR",
-        "message": "Brand name must be between 2 and 120 characters",
-    }
+    error = result["structuredContent"]["error"]
+    assert (error["code"], error["message"]) == (
+        "VALIDATION_ERROR", "Brand name must be between 2 and 120 characters",
+    )
 
 
 def test_create_brand_refuses_a_name_the_user_already_has(mcp, db):
