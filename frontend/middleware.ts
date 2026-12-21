@@ -10,6 +10,10 @@ const isPublic = createRouteMatcher([
   '/signup(.*)',
   '/auth/(.*)',
   '/api/(.*)',
+  // The MCP server checks Agents' OAuth access tokens itself and answers 401
+  // with a pointer to its protected-resource metadata.
+  '/mcp',
+  '/.well-known/oauth-protected-resource(.*)',
 ])
 const isAuthPage = createRouteMatcher(['/login(.*)', '/signup(.*)'])
 
