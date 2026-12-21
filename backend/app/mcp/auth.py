@@ -2,9 +2,16 @@
 
 Clerk issues access tokens in two formats, chosen in the Clerk dashboard:
 
-- JWT (header ``typ: at+jwt``): checked locally against the instance JWKS, issuer,
-  expiry and, when ``verify_audience`` is on, that the audience names this server.
-  Requiring ``at+jwt`` keeps browser session tokens out.
+- JWT (RFC 9068, header ``typ: at+jwt``): checked locally against the instance JWKS,
+  issuer, expiry and, when ``verify_audience`` is on, that the audience names this
+  server. Browser session tokens are kept out: a JWT is taken as an access token when
+  its ``typ`` says ``at+jwt`` (any case, or ``application/at+jwt``), or, if the
+  ``typ`` is missing or plain ``JWT``, when it names an OAuth client (``client_id``)
+  and carries no session id (``sid``), which every Clerk session token has. A token
+  with a ``sid`` is always refused. Unlike session tokens, ``nbf`` is not required:
+  RFC 9068 doesn't list it and Clerk's access tokens may leave it out.
+  A revoked JWT stays valid until it expires (Clerk: up to a day); choose opaque
+  tokens in the Clerk dashboard so a revoked Agent Connection is refused at once.
 - Opaque (``oat_...``): checked by Clerk's Backend API with the Clerk secret key, which
   also reports revocation at once.
 
@@ -59,10 +66,9 @@ class ClerkOAuthVerifier:
 
     async def _verify_jwt(self, token: str) -> AccessToken | None:
         try:
-            if jwt.get_unverified_header(token).get("typ") not in _ACCESS_TOKEN_TYPES:
-                return _refused("not an OAuth access token")
+            typ = jwt.get_unverified_header(token).get("typ")
             signing_key = await anyio.to_thread.run_sync(
-                web_auth._jwks_client.get_signing_key_from_jwt, token
+                web_auth.jwks_client.get_signing_key_from_jwt, token
             )
         except PyJWKClientConnectionError as e:
             raise VerifierUnavailableError("Clerk JWKS unreachable") from e
@@ -84,6 +90,8 @@ class ClerkOAuthVerifier:
             )
         except PyJWTError as e:
             return _refused(type(e).__name__)
+        if not _is_access_token(typ, claims):
+            return _refused("not an OAuth access token")
 
         scopes = claims.get("scope")
         return AccessToken(
@@ -137,6 +145,15 @@ class ClerkOAuthVerifier:
             subject=subject,
             claims={"iss": self._issuer, "sub": subject},
         )
+
+
+def _is_access_token(typ: object, claims: dict) -> bool:
+    if claims.get("sid") is not None:
+        return False
+    if isinstance(typ, str) and typ.lower() in _ACCESS_TOKEN_TYPES:
+        return True
+    untyped = typ is None or (isinstance(typ, str) and typ.lower() == "jwt")
+    return untyped and isinstance(claims.get("client_id"), str) and bool(claims["client_id"])
 
 
 def _refused(reason: str) -> None:

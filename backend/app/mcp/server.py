@@ -1,11 +1,14 @@
 """Builds the MCP server and mounts it on the FastAPI app."""
 
 import importlib
+import logging
 import pkgutil
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -14,6 +17,8 @@ from starlette.types import Receive, Scope, Send
 import app.mcp.tools as tools_package
 from app.config import settings
 from app.mcp.auth import ClerkOAuthVerifier
+
+logger = logging.getLogger(__name__)
 
 MCP_PATH = "/mcp"
 METADATA_PATH = "/.well-known/oauth-protected-resource/{rest:path}"
@@ -24,7 +29,28 @@ _INSTRUCTIONS = (
 )
 
 
+# Hosts the backend is reached on besides the public one: the Next.js proxy in the
+# same container forwards to 127.0.0.1/localhost, and "testserver" is TestClient's.
+_LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*", "testserver"]
+_LOCAL_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+
+
+def transport_security() -> TransportSecuritySettings:
+    """DNS-rebinding protection: answer only the public Host of MCP_RESOURCE_URL and local ones."""
+    public = urlsplit(settings.MCP_RESOURCE_URL)
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[public.netloc, *_LOCAL_HOSTS],
+        allowed_origins=[f"{public.scheme}://{public.netloc}", *_LOCAL_ORIGINS],
+    )
+
+
 def build_mcp_server() -> MCPServer:
+    if not settings.MCP_VERIFY_AUDIENCE:
+        logger.warning(
+            "MCP_VERIFY_AUDIENCE is off: /mcp accepts Clerk access tokens issued for any "
+            "resource. Use this only for local experiments."
+        )
     server = MCPServer(
         name="basar",
         instructions=_INSTRUCTIONS,
@@ -76,8 +102,7 @@ class _McpApp:
             # restarts and the Next.js proxy, which would buffer SSE.
             stateless_http=True,
             json_response=True,
-            # The public Host differs per environment; the platform terminates HTTPS.
-            host="0.0.0.0",
+            transport_security=transport_security(),
         )
         try:
             async with server.session_manager.run():

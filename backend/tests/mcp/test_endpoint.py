@@ -29,7 +29,7 @@ def test_request_without_token_is_told_where_to_sign_in(db):
 
 def test_request_with_invalid_token_gets_401(db, make_access_token):
     with TestClient(app) as http:
-        response = _anonymous(http, token=make_access_token(typ="JWT")).post("tools/list")
+        response = _anonymous(http, token=make_access_token(typ="JWT", sid="sess_123")).post("tools/list")
 
     assert response.status_code == 401
     assert 'error="invalid_token"' in response.headers["WWW-Authenticate"]
@@ -103,7 +103,7 @@ def test_clerk_outage_is_a_server_error_so_agents_keep_their_tokens(
     def unreachable(_token):
         raise PyJWKClientConnectionError("JWKS down")
 
-    monkeypatch.setattr(auth_mod._jwks_client, "get_signing_key_from_jwt", unreachable)
+    monkeypatch.setattr(auth_mod.jwks_client, "get_signing_key_from_jwt", unreachable)
     with TestClient(app, raise_server_exceptions=False) as http:
         response = _anonymous(http, token=token).post("tools/list")
 

@@ -38,7 +38,7 @@ def signing_key(monkeypatch):
             self.key = key.public_key()
 
     monkeypatch.setattr(
-        auth_mod._jwks_client, "get_signing_key_from_jwt", lambda _token: FakeSigningKey()
+        auth_mod.jwks_client, "get_signing_key_from_jwt", lambda _token: FakeSigningKey()
     )
     return key
 
@@ -64,6 +64,7 @@ def make_access_token(signing_key):
                 payload.pop(name, None)
             else:
                 payload[name] = value
+        # typ=None leaves the header without a typ.
         return jwt.encode(payload, key or signing_key, algorithm="RS256", headers={"typ": typ})
 
     return make
