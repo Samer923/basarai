@@ -61,3 +61,46 @@ def test_another_users_brand_is_404_for_every_key_route(client, db, brand, sign_
     assert (error["code"], error["message"]) == ("BRAND_NOT_FOUND", "Brand not found")
     assert error["request_id"]
     assert len(db.rows("provider_keys")) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("post", "/00000000-0000-0000-0000-000000000001/validate"),
+        ("patch", "/00000000-0000-0000-0000-000000000001/activate"),
+        ("delete", "/00000000-0000-0000-0000-000000000001"),
+    ],
+)
+def test_an_unknown_key_is_404_key_not_found(client, brand, sign_in, method, suffix):
+    sign_in(OWNER)
+
+    response = client.request(method.upper(), f"/brands/{brand['id']}/keys{suffix}")
+
+    assert response.status_code == 404
+    error = response.json()["error"]
+    assert (error["code"], error["message"]) == ("KEY_NOT_FOUND", "Key not found")
+    assert error["request_id"]
+
+
+def test_a_vault_failure_on_delete_is_502_vault_error_and_keeps_the_key(
+    client, db, brand, sign_in, monkeypatch
+):
+    def vault_down(_secret_id):
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(keys_router, "delete_secret", vault_down)
+    sign_in(OWNER)
+    key = db.seed(
+        "provider_keys", brand_id=brand["id"], provider="gemini", is_active=True,
+        vault_secret_id="secret-gemini",
+    )
+
+    response = client.delete(f"/brands/{brand['id']}/keys/{key['id']}")
+
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert (error["code"], error["message"]) == (
+        "VAULT_ERROR", "Failed to delete key from vault — please retry",
+    )
+    assert error["request_id"]
+    assert len(db.rows("provider_keys")) == 2
