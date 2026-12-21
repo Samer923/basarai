@@ -93,7 +93,11 @@ def update_brand_kit(
         )
 
     existing = _fetch_kit_row(client, brand_id)
-    merged = {**_answers_from_row(existing).model_dump(), **changes}
+    # Merge with the raw stored answers: only the merged result is validated, so a
+    # stored Kit that breaks today's rules can still be replaced.
+    stored = {field: (existing or {}).get(field) for field in _ANSWER_FIELDS}
+    stored["colors"] = stored["colors"] or []
+    merged = {**stored, **changes}
     a = _validated_answers(merged)
     tone = a.tone.value if a.tone else None
 

@@ -134,3 +134,30 @@ def test_updating_another_users_brand_kit_is_not_found_and_changes_nothing(db, b
         brand_kits.update_brand_kit(db, STRANGER, brand.id, {"tagline": "Stolen"})
 
     assert db.rows("brand_kits") == []
+
+
+LEGACY_KIT = {
+    "tagline": "Old",
+    "tone": "grumpy",
+    "audience": "x",
+    "colors": ["#111111", "#222222", "#333333", "#444444"],
+    "avoid_words": None,
+    "status": "in_progress",
+}
+
+
+def test_a_stored_kit_that_breaks_todays_rules_can_be_replaced_in_full(db, brand):
+    db.seed("brand_kits", brand_id=brand.id, **LEGACY_KIT)
+
+    kit = brand_kits.update_brand_kit(
+        db, OWNER, brand.id, {"tagline": None, "avoid_words": None, **COMPLETE}
+    )
+
+    assert kit.status == "complete"
+    assert kit.answers.model_dump() == {
+        "tagline": None,
+        "tone": "casual",
+        "audience": "Busy commuters",
+        "colors": ["#AA3300"],
+        "avoid_words": None,
+    }
