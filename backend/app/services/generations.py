@@ -10,7 +10,10 @@ runs both in one request through ``generate``.
 """
 
 import asyncio
+import base64
+import json
 import logging
+from binascii import Error as BinasciiError
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -20,8 +23,12 @@ from app.config import settings
 from app.core.vault import read_secret
 from app.models.generation import (
     GenerateRequest,
+    GenerationHistoryItem,
+    GenerationHistoryPage,
+    GenerationHistoryStatusEnum,
     GenerationResponse,
     LogoModeEnum,
+    ProviderEnum,
 )
 from app.services.brands import get_owned_brand_row
 from app.services.error_mapping import classify_provider_error
@@ -321,3 +328,118 @@ async def generate(
     brand = get_owned_brand_row(client, user_id, brand_id)
     row = start_generation(client, user_id, brand_id, request)
     return _generation_response(await run_generation(client, row["id"]), brand["name"])
+
+
+# -- history ------------------------------------------------------------------
+
+HISTORY_PAGE_SIZE = 24
+
+PROMPT_EXCERPT_LENGTH = 120
+
+_HISTORY_STATUSES = {s.value for s in GenerationHistoryStatusEnum}
+_HISTORY_PROVIDERS = {p.value for p in ProviderEnum}
+
+
+def _prompt_excerpt(prompt: str) -> str:
+    if len(prompt) <= PROMPT_EXCERPT_LENGTH:
+        return prompt
+    return prompt[: PROMPT_EXCERPT_LENGTH - 1].rstrip() + "…"
+
+
+def _encode_cursor(created_at: str, row_id: str) -> str:
+    payload = json.dumps({"c": created_at, "i": row_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[str, str]:
+    invalid = ValidationError("VALIDATION_ERROR", "Invalid cursor")
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+    except (BinasciiError, UnicodeDecodeError, json.JSONDecodeError):
+        raise invalid from None
+    if not isinstance(payload, dict):
+        raise invalid
+    created_at, row_id = payload.get("c"), payload.get("i")
+    if not isinstance(created_at, str) or not isinstance(row_id, str):
+        raise invalid
+    try:
+        return datetime.fromisoformat(created_at).isoformat(), str(UUID(row_id))
+    except ValueError:
+        raise invalid from None
+
+
+def _history_item(row: dict) -> GenerationHistoryItem:
+    return GenerationHistoryItem(
+        id=row["id"],
+        prompt_excerpt=_prompt_excerpt(row["prompt"]),
+        provider=row["provider"],
+        model=row["model"],
+        platform_preset=row["platform_preset"],
+        width=row["width"],
+        height=row["height"],
+        logo_mode=row["logo_mode"],
+        status=row["status"],
+        image_url=build_public_image_url(row.get("image_path")),
+        error_message=row.get("error_message") if row.get("status") == "failed" else None,
+        created_at=row["created_at"],
+        completed_at=row.get("completed_at"),
+    )
+
+
+def list_generations(
+    client: Client,
+    user_id: str,
+    brand_id: UUID | str,
+    *,
+    provider: str | None = None,
+    status: str | None = None,
+    cursor: str | None = None,
+) -> GenerationHistoryPage:
+    """A page of the Brand's finished Generations, newest first.
+
+    ``status`` filters by outcome (succeeded or failed) and ``provider`` by image
+    provider; pass a page's ``next_cursor`` back as ``cursor`` for the next page.
+    """
+    get_owned_brand_row(client, user_id, brand_id)
+    if provider is not None and provider not in _HISTORY_PROVIDERS:
+        raise ValidationError("VALIDATION_ERROR", f"Invalid provider filter: {provider}")
+    if status is not None and status not in _HISTORY_STATUSES:
+        raise ValidationError("VALIDATION_ERROR", f"Invalid status filter: {status}")
+
+    query = (
+        client.table("generations")
+        .select("*")
+        .eq("brand_id", str(brand_id))
+        .in_("status", ["succeeded", "failed"])
+    )
+    if provider:
+        query = query.eq("provider", provider)
+    if status:
+        query = query.eq("status", status)
+    if cursor:
+        cursor_created_at, cursor_id = _decode_cursor(cursor)
+        query = query.or_(
+            f"created_at.lt.{cursor_created_at},"
+            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
+        )
+    rows = (
+        query.order("created_at", desc=True)
+        .order("id", desc=True)
+        .limit(HISTORY_PAGE_SIZE + 1)
+        .execute()
+        .data
+        or []
+    )
+
+    has_next = len(rows) > HISTORY_PAGE_SIZE
+    rows = rows[:HISTORY_PAGE_SIZE]
+    next_cursor = _encode_cursor(rows[-1]["created_at"], rows[-1]["id"]) if has_next else None
+    logger.info(
+        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
+        brand_id, provider, status, bool(cursor), len(rows), has_next,
+    )
+    return GenerationHistoryPage(
+        items=[_history_item(row) for row in rows],
+        next_cursor=next_cursor,
+        page_size=HISTORY_PAGE_SIZE,
+    )

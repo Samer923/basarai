@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 
 import pytest
 from PIL import Image
@@ -237,3 +239,118 @@ async def test_a_started_generation_is_pending_until_it_runs(db, provider, brand
 
     assert finished["status"] == "succeeded"
     assert db.rows("generations")[0]["status"] == "succeeded"
+
+
+# -- history ------------------------------------------------------------------
+
+
+def _seed_generation(db, brand, **overrides) -> dict:
+    row = {
+        "brand_id": brand["id"],
+        "prompt": "A latte on a wooden table",
+        "provider": "openai",
+        "model": "gpt-image-2",
+        "platform_preset": "instagram_post",
+        "width": 1080,
+        "height": 1080,
+        "logo_mode": "none",
+        "status": "succeeded",
+        "image_path": None,
+        "error_code": None,
+        "error_message": None,
+        "completed_at": "2026-06-07T12:30:15+00:00",
+        "provider_request_id": "req_abc",
+        **overrides,
+    }
+    return db.seed("generations", **row)
+
+
+def test_history_lists_only_finished_generations_newest_first(db, brand):
+    old = _seed_generation(db, brand, created_at="2026-06-01T10:00:00+00:00")
+    new = _seed_generation(
+        db, brand, created_at="2026-06-02T10:00:00+00:00", status="failed",
+        error_code="RATE_LIMIT", error_message="Rate limit exceeded",
+    )
+    _seed_generation(db, brand, created_at="2026-06-03T10:00:00+00:00", status="processing")
+
+    page = generations.list_generations(db, OWNER, brand["id"])
+
+    assert [item.id for item in page.items] == [new["id"], old["id"]]
+    assert page.items[0].error_message == "Rate limit exceeded"
+    assert page.next_cursor is None
+
+
+def test_history_pages_through_every_generation_once(db, brand):
+    rows = [
+        _seed_generation(db, brand, created_at=f"2026-06-01T10:{minute:02d}:00+00:00")
+        for minute in range(50)
+    ]
+    # Two Generations started in the same instant still page apart.
+    rows.append(_seed_generation(db, brand, created_at="2026-06-01T10:49:00+00:00"))
+
+    seen, cursor = [], None
+    while True:
+        page = generations.list_generations(db, OWNER, brand["id"], cursor=cursor)
+        seen += [item.id for item in page.items]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+
+    assert len(seen) == len(rows) == len(set(seen))
+    assert set(seen) == {row["id"] for row in rows}
+
+
+def test_history_filters_by_provider_and_outcome(db, brand):
+    gemini_ok = _seed_generation(db, brand, provider="gemini")
+    _seed_generation(db, brand, provider="openai")
+    gemini_failed = _seed_generation(db, brand, provider="gemini", status="failed")
+
+    succeeded = generations.list_generations(db, OWNER, brand["id"], provider="gemini", status="succeeded")
+    failed = generations.list_generations(db, OWNER, brand["id"], status="failed")
+
+    assert [item.id for item in succeeded.items] == [gemini_ok["id"]]
+    assert [item.id for item in failed.items] == [gemini_failed["id"]]
+
+
+def test_history_shows_a_prompt_excerpt(db, brand):
+    _seed_generation(db, brand, prompt="word " * 100)
+
+    [item] = generations.list_generations(db, OWNER, brand["id"]).items
+
+    assert len(item.prompt_excerpt) == 120
+    assert item.prompt_excerpt.endswith("…")
+
+
+def _cursor(payload) -> str:
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"provider": "dalle"},
+        {"status": "pending"},
+        {"cursor": "not-a-cursor!!"},
+        {"cursor": _cursor(b"not json")},
+        {"cursor": _cursor({"wrong": 1})},
+        {"cursor": _cursor({"c": 1, "i": "00000000-0000-0000-0000-000000000001"})},
+        {"cursor": _cursor({"c": "2026-06-07T12:30:00Z", "i": 1})},
+        {"cursor": _cursor({"c": "not-a-date", "i": "00000000-0000-0000-0000-000000000001"})},
+        {"cursor": _cursor({"c": "2026-06-07T12:30:00Z", "i": "not-a-uuid"})},
+    ],
+)
+def test_history_refuses_an_unknown_filter_or_cursor(db, brand, filters):
+    with pytest.raises(ValidationError) as exc:
+        generations.list_generations(db, OWNER, brand["id"], **filters)
+
+    assert exc.value.code == "VALIDATION_ERROR"
+
+
+def test_history_of_another_users_brand_is_not_found(db, brand):
+    _seed_generation(db, brand)
+
+    with pytest.raises(NotFoundError) as exc:
+        generations.list_generations(db, STRANGER, brand["id"])
+
+    assert exc.value.code == "BRAND_NOT_FOUND"
