@@ -17,12 +17,14 @@ from binascii import Error as BinasciiError
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from storage3.exceptions import StorageException
 from supabase import Client
 
 from app.config import settings
 from app.core.vault import read_secret
 from app.models.generation import (
     GenerateRequest,
+    GenerationDetailResponse,
     GenerationHistoryItem,
     GenerationHistoryPage,
     GenerationHistoryStatusEnum,
@@ -32,7 +34,12 @@ from app.models.generation import (
 )
 from app.services.brands import get_owned_brand_row
 from app.services.error_mapping import classify_provider_error
-from app.services.errors import InternalError, UpstreamError, ValidationError
+from app.services.errors import (
+    InternalError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
@@ -443,3 +450,106 @@ def list_generations(
         next_cursor=next_cursor,
         page_size=HISTORY_PAGE_SIZE,
     )
+
+
+# -- one Generation -----------------------------------------------------------
+
+
+def _owned_generation_row(
+    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
+) -> tuple[dict, dict]:
+    brand = get_owned_brand_row(client, user_id, brand_id)
+    result = (
+        client.table("generations")
+        .select("*")
+        .eq("id", str(generation_id))
+        .eq("brand_id", str(brand_id))
+        .maybe_single()
+        .execute()
+    )
+    if result is None or result.data is None:
+        raise NotFoundError("GENERATION_NOT_FOUND", "Generation not found")
+    return brand, result.data
+
+
+def get_generation(
+    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
+) -> GenerationDetailResponse:
+    """One finished Generation of the Brand; an unfinished one is not found."""
+    brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
+    if row["status"] not in _HISTORY_STATUSES:
+        raise NotFoundError("GENERATION_NOT_FOUND", "Generation not found")
+    logger.info(
+        "history detail brand_id=%s generation_id=%s status=%s",
+        brand_id, generation_id, row["status"],
+    )
+    image_url = build_public_image_url(row.get("image_path"))
+    return GenerationDetailResponse(
+        id=row["id"],
+        prompt=row["prompt"],
+        provider=row["provider"],
+        model=row["model"],
+        platform_preset=row["platform_preset"],
+        width=row["width"],
+        height=row["height"],
+        logo_mode=row["logo_mode"],
+        status=row["status"],
+        provider_request_id=row.get("provider_request_id"),
+        image_url=image_url,
+        download_filename=_download_filename(image_url, row, brand["name"]),
+        error_code=row.get("error_code"),
+        error_message=row.get("error_message"),
+        created_at=row["created_at"],
+        completed_at=row.get("completed_at"),
+    )
+
+
+def _is_already_missing(exc: StorageException) -> bool:
+    status_code = str(getattr(exc, "status", ""))
+    error_code = str(getattr(exc, "code", "")).lower()
+    message = str(getattr(exc, "message", str(exc))).lower()
+    return (
+        status_code == "404"
+        or error_code in {"not_found", "notfound", "object_not_found", "objectnotfound"}
+        or "not found" in message
+        or "does not exist" in message
+    )
+
+
+def delete_generation(
+    client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
+) -> None:
+    """Delete a Generation's stored image, then its row."""
+    _brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
+
+    # The image goes first so that a deleted image is never left publicly
+    # reachable. If the row delete then fails, a retry heals it: removing an
+    # already-missing image is not an error.
+    image_path = row.get("image_path")
+    if image_path:
+        try:
+            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
+        except StorageException as exc:
+            if not _is_already_missing(exc):
+                logger.warning(
+                    "storage delete failed brand_id=%s generation_id=%s path=%s error=%s",
+                    brand_id, generation_id, image_path, exc,
+                )
+                raise UpstreamError(
+                    "STORAGE_DELETE_FAILED", "Failed to delete stored image. Please try again."
+                ) from exc
+
+    try:
+        client.table("generations").delete().eq("id", str(generation_id)).eq(
+            "brand_id", str(brand_id)
+        ).execute()
+    except Exception as exc:
+        logger.exception(
+            "db delete failed after storage removal brand_id=%s generation_id=%s path=%s",
+            brand_id, generation_id, image_path,
+        )
+        raise UpstreamError(
+            "DELETE_FAILED", "Failed to delete the generation. Please try again."
+        ) from exc
+
+    logger.info("generation deleted brand_id=%s generation_id=%s", brand_id, generation_id)

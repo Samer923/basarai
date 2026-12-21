@@ -354,3 +354,118 @@ def test_history_of_another_users_brand_is_not_found(db, brand):
         generations.list_generations(db, STRANGER, brand["id"])
 
     assert exc.value.code == "BRAND_NOT_FOUND"
+
+
+# -- detail -------------------------------------------------------------------
+
+
+def test_detail_returns_a_finished_generation(db, brand):
+    row = _seed_generation(db, brand, image_path=f"brands/{brand['id']}/generations/x.png")
+
+    detail = generations.get_generation(db, OWNER, brand["id"], row["id"])
+
+    assert detail.id == row["id"]
+    assert detail.provider_request_id == "req_abc"
+    assert detail.image_url.endswith(f"brands/{brand['id']}/generations/x.png")
+    assert detail.download_filename.endswith(".png")
+
+
+def test_detail_of_a_failed_generation_has_its_error_and_no_download(db, brand):
+    row = _seed_generation(db, brand, status="failed", error_code="RATE_LIMIT", error_message="Slow down")
+
+    detail = generations.get_generation(db, OWNER, brand["id"], row["id"])
+
+    assert (detail.error_code, detail.error_message) == ("RATE_LIMIT", "Slow down")
+    assert detail.image_url is None
+    assert detail.download_filename is None
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+def test_detail_of_an_unfinished_generation_is_not_found(db, brand, status):
+    row = _seed_generation(db, brand, status=status)
+
+    with pytest.raises(NotFoundError) as exc:
+        generations.get_generation(db, OWNER, brand["id"], row["id"])
+
+    assert exc.value.code == "GENERATION_NOT_FOUND"
+
+
+def test_detail_of_another_users_generation_is_not_found(db, brand):
+    row = _seed_generation(db, brand)
+
+    with pytest.raises(NotFoundError) as exc:
+        generations.get_generation(db, STRANGER, brand["id"], row["id"])
+
+    assert exc.value.code == "BRAND_NOT_FOUND"
+
+
+def test_detail_of_a_generation_in_another_brand_is_not_found(db, brand):
+    other = db.seed("brands", owner_user_id=OWNER, name="Tea Co")
+    row = _seed_generation(db, other)
+
+    with pytest.raises(NotFoundError) as exc:
+        generations.get_generation(db, OWNER, brand["id"], row["id"])
+
+    assert exc.value.code == "GENERATION_NOT_FOUND"
+
+
+# -- delete -------------------------------------------------------------------
+
+
+def test_delete_removes_the_row_and_the_stored_image(db, brand):
+    path = f"brands/{brand['id']}/generations/x.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = _png()
+    row = _seed_generation(db, brand, image_path=path)
+    kept = _seed_generation(db, brand)
+
+    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+
+    assert [r["id"] for r in db.rows("generations")] == [kept["id"]]
+    assert _stored(db, path) is None
+
+
+def test_delete_a_failed_generation_without_an_image(db, brand):
+    row = _seed_generation(db, brand, status="failed", image_path=None)
+
+    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+
+    assert db.rows("generations") == []
+
+
+def test_delete_when_the_image_is_already_gone_still_removes_the_row(db, brand):
+    row = _seed_generation(db, brand, image_path="brands/x/generations/x.png")
+    db.fail_storage_removal("Object not found", status=404)
+
+    generations.delete_generation(db, OWNER, brand["id"], row["id"])
+
+    assert db.rows("generations") == []
+
+
+def test_delete_when_storage_fails_keeps_the_row(db, brand):
+    row = _seed_generation(db, brand, image_path="brands/x/generations/x.png")
+    db.fail_storage_removal()
+
+    with pytest.raises(UpstreamError) as exc:
+        generations.delete_generation(db, OWNER, brand["id"], row["id"])
+
+    assert exc.value.code == "STORAGE_DELETE_FAILED"
+    assert len(db.rows("generations")) == 1
+
+
+def test_delete_another_users_generation_is_not_found(db, brand):
+    path = f"brands/{brand['id']}/generations/x.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = _png()
+    row = _seed_generation(db, brand, image_path=path)
+
+    with pytest.raises(NotFoundError):
+        generations.delete_generation(db, STRANGER, brand["id"], row["id"])
+
+    assert len(db.rows("generations")) == 1
+    assert _stored(db, path) is not None
+
+
+def test_delete_a_missing_generation_is_not_found(db, brand):
+    with pytest.raises(NotFoundError) as exc:
+        generations.delete_generation(db, OWNER, brand["id"], "00000000-0000-0000-0000-000000000009")
+
+    assert exc.value.code == "GENERATION_NOT_FOUND"
