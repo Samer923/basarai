@@ -15,7 +15,12 @@ from supabase import Client
 
 from app.config import settings
 from app.core.vault import delete_secret
-from app.models.brand import BrandListItem, BrandOverview, BrandResponse, validate_brand_name
+from app.models.brand import (
+    BrandListItem,
+    BrandOverview,
+    BrandResponse,
+    validate_brand_name,
+)
 from app.models.kit import KitStatusEnum
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 

@@ -12,7 +12,6 @@ profile of ``mcp.user_id`` already exists in it.
 """
 
 import time
-from uuid import uuid4
 
 import jwt
 import pytest
@@ -81,6 +80,6 @@ def db(monkeypatch):
 @pytest.fixture
 def mcp(db, make_access_token):
     """An MCP client signed in as the User whose profile is ``CLERK_SUB``."""
-    profile = db.seed("profiles", user_id=str(uuid4()), clerk_user_id=CLERK_SUB)
+    profile = db.seed("profiles", clerk_user_id=CLERK_SUB)
     with TestClient(app) as http:
         yield McpTestClient(http, token=make_access_token(), user_id=profile["user_id"])

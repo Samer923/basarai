@@ -2,12 +2,11 @@
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent
+from supabase import Client
 
 from app.core.auth import resolve_profile
 from app.core.supabase import get_service_client
 from app.services.errors import ServiceError
-
-__all__ = ["current_user_id", "get_service_client", "service_error_result"]
 
 
 def current_user_id() -> str:
@@ -16,6 +15,11 @@ def current_user_id() -> str:
     if access is None or not access.subject:
         raise RuntimeError("MCP tool called without an authenticated Agent")
     return resolve_profile(access.subject)
+
+
+def service_client() -> Client:
+    """The Supabase client the services take."""
+    return get_service_client()
 
 
 def service_error_result(error: ServiceError) -> CallToolResult:

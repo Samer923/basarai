@@ -141,4 +141,3 @@ class ClerkOAuthVerifier:
 
 def _refused(reason: str) -> None:
     logger.warning("Refused OAuth access token: %s", reason)
-    return None

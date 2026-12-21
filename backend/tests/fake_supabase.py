@@ -30,6 +30,7 @@ class _Query:
         self._limit: int | None = None
         self._on_conflict: str | None = None
         self._negate_next = False
+        self._ignore_duplicates = False
 
     # -- actions -----------------------------------------------------------
     def select(self, _columns="*"):
@@ -44,8 +45,9 @@ class _Query:
         self._action, self._payload = "update", payload
         return self
 
-    def upsert(self, payload, on_conflict=None):
+    def upsert(self, payload, on_conflict=None, ignore_duplicates=False):
         self._action, self._payload, self._on_conflict = "upsert", payload, on_conflict
+        self._ignore_duplicates = ignore_duplicates
         return self
 
     def delete(self):
@@ -133,6 +135,8 @@ class _Query:
             existing = next((r for r in rows if r.get(key) == self._payload.get(key)), None)
             if existing is None:
                 return SimpleNamespace(data=[deepcopy(self._client._insert(self._table, self._payload))])
+            if self._ignore_duplicates:
+                return SimpleNamespace(data=[])
             existing.update(self._payload)
             existing["updated_at"] = _now()
             return SimpleNamespace(data=[deepcopy(existing)])
@@ -259,6 +263,8 @@ class FakeSupabaseClient:
     def _insert(self, table: str, payload: dict) -> dict:
         now = _now()
         row = {"id": str(uuid4()), "created_at": now, "updated_at": now, **payload}
+        if table == "profiles":
+            row.setdefault("user_id", str(uuid4()))
         self._check_constraints(table, row)
         self.tables.setdefault(table, []).append(row)
         return row
