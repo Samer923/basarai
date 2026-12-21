@@ -1,0 +1,234 @@
+import io
+
+import pytest
+from PIL import Image
+
+from app.config import settings
+from app.core import vault
+from app.models.generation import GenerateRequest
+from app.services import generations
+from app.services.errors import InternalError, NotFoundError, UpstreamError, ValidationError
+from app.services.providers.base import ProviderError, ProviderResult
+from tests.fake_supabase import FakeSupabaseClient
+
+OWNER = "user-owner"
+STRANGER = "user-stranger"
+
+
+def _png(size=(64, 64), color="red") -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, format="PNG")
+    return out.getvalue()
+
+
+class FakeImageProvider:
+    """Stands in for OpenAI and Gemini: returns a PNG, or raises what it is told to."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.error: Exception | None = None
+        self.image_bytes = _png((256, 256))
+
+    def _result(self, **kwargs) -> ProviderResult:
+        self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return ProviderResult(image_bytes=self.image_bytes, request_id="req_fake")
+
+    async def openai(self, **kwargs) -> ProviderResult:
+        return self._result(provider="openai", **kwargs)
+
+    def gemini(self, **kwargs) -> ProviderResult:
+        return self._result(provider="gemini", **kwargs)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    fake = FakeSupabaseClient()
+    monkeypatch.setattr(vault, "get_service_client", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    fake = FakeImageProvider()
+    monkeypatch.setattr(generations, "openai_generate", fake.openai)
+    monkeypatch.setattr(generations, "gemini_generate", fake.gemini)
+    return fake
+
+
+@pytest.fixture
+def brand(db):
+    brand = db.seed("brands", owner_user_id=OWNER, name="Coffee Co", logo_path=None)
+    for name in ("openai", "gemini"):
+        db.vault_secrets[f"secret-{name}"] = f"sk-{name}"
+        db.seed(
+            "provider_keys",
+            brand_id=brand["id"],
+            provider=name,
+            is_active=True,
+            vault_secret_id=f"secret-{name}",
+        )
+    return brand
+
+
+def _request(**overrides) -> GenerateRequest:
+    body = {
+        "prompt": "A latte on a wooden table",
+        "provider": "openai",
+        "platform_preset": "instagram_post",
+        "logo_mode": "none",
+        **overrides,
+    }
+    return GenerateRequest(**body)
+
+
+def _stored(db, path):
+    return db.storage_objects.get((settings.STORAGE_BUCKET, path))
+
+
+# -- generate -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_generate_with_openai_stores_a_png_and_succeeds(db, provider, brand):
+    result = await generations.generate(db, OWNER, brand["id"], _request())
+
+    assert result.status == "succeeded"
+    assert result.model == "gpt-image-2"
+    [row] = db.rows("generations")
+    assert row["status"] == "succeeded"
+    assert row["provider_request_id"] == "req_fake"
+    image = Image.open(io.BytesIO(_stored(db, row["image_path"])))
+    assert (image.format, image.size) == ("PNG", (1080, 1080))
+    assert provider.calls[0]["api_key"] == "sk-openai"
+
+
+@pytest.mark.asyncio
+async def test_generate_composes_a_complete_brand_kit_into_the_prompt(db, provider, brand):
+    db.seed(
+        "brand_kits",
+        brand_id=brand["id"],
+        status="complete",
+        tagline="Slow mornings, strong coffee",
+        tone="warm",
+        audience="Remote workers",
+        colors=["#6F4E37"],
+        avoid_words="cheap",
+    )
+
+    await generations.generate(db, OWNER, brand["id"], _request())
+
+    prompt = provider.calls[0]["prompt"]
+    assert "Slow mornings, strong coffee" in prompt
+    assert "#6F4E37" in prompt
+
+
+@pytest.mark.asyncio
+async def test_generate_ignores_an_incomplete_brand_kit(db, provider, brand):
+    db.seed("brand_kits", brand_id=brand["id"], status="in_progress", tagline="Draft tagline")
+
+    result = await generations.generate(db, OWNER, brand["id"], _request())
+
+    assert result.status == "succeeded"
+    assert "Draft tagline" not in provider.calls[0]["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_generate_with_gemini_uses_the_gemini_key_and_aspect_ratio(db, provider, brand):
+    result = await generations.generate(
+        db, OWNER, brand["id"], _request(provider="gemini", platform_preset="instagram_story")
+    )
+
+    assert result.status == "succeeded"
+    call = provider.calls[0]
+    assert (call["provider"], call["api_key"], call["aspect_ratio"]) == ("gemini", "sk-gemini", "9:16")
+    [row] = db.rows("generations")
+    image = Image.open(io.BytesIO(_stored(db, row["image_path"])))
+    assert image.size == (1080, 1920)
+
+
+@pytest.mark.asyncio
+async def test_generate_for_another_users_brand_is_not_found(db, provider, brand):
+    with pytest.raises(NotFoundError) as exc:
+        await generations.generate(db, STRANGER, brand["id"], _request())
+
+    assert exc.value.code == "BRAND_NOT_FOUND"
+    assert db.rows("generations") == []
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_generate_without_an_active_key_is_refused_before_storing(db, provider, brand):
+    db.tables["provider_keys"] = [k for k in db.tables["provider_keys"] if k["provider"] != "gemini"]
+
+    with pytest.raises(ValidationError) as exc:
+        await generations.generate(db, OWNER, brand["id"], _request(provider="gemini"))
+
+    assert exc.value.code == "NO_ACTIVE_KEY"
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+async def test_generate_a_watermark_without_a_logo_is_refused(db, provider, brand, logo_mode):
+    with pytest.raises(ValidationError) as exc:
+        await generations.generate(db, OWNER, brand["id"], _request(logo_mode=logo_mode))
+
+    assert exc.value.code == "LOGO_REQUIRED"
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_generate_a_watermark_stamps_the_logo(db, provider, brand):
+    logo_path = f"brands/{brand['id']}/logo.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, logo_path)] = _png((32, 32), "blue")
+    db.tables["brands"][0]["logo_path"] = logo_path
+    plain = await generations.generate(db, OWNER, brand["id"], _request())
+
+    stamped = await generations.generate(db, OWNER, brand["id"], _request(logo_mode="watermark"))
+
+    rows = {row["id"]: row for row in db.rows("generations")}
+    assert stamped.status == "succeeded"
+    assert _stored(db, rows[stamped.id]["image_path"]) != _stored(db, rows[plain.id]["image_path"])
+
+
+@pytest.mark.asyncio
+async def test_a_provider_failure_is_recorded_and_raised(db, provider, brand):
+    provider.error = ProviderError("RATE_LIMIT", "Rate limit exceeded")
+
+    with pytest.raises(UpstreamError) as exc:
+        await generations.generate(db, OWNER, brand["id"], _request())
+
+    assert (exc.value.code, exc.value.message) == ("RATE_LIMIT", "Rate limit exceeded")
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"], row.get("image_path")) == ("failed", "RATE_LIMIT", None)
+    assert row["completed_at"]
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_failure_is_recorded_without_details(db, provider, brand):
+    provider.image_bytes = b"not an image"
+
+    with pytest.raises(InternalError) as exc:
+        await generations.generate(db, OWNER, brand["id"], _request())
+
+    assert exc.value.message == "Something went wrong. Please try again."
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"]) == ("failed", "INTERNAL_ERROR")
+
+
+# -- start, then run ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_started_generation_is_pending_until_it_runs(db, provider, brand):
+    started = generations.start_generation(db, OWNER, brand["id"], _request())
+
+    assert started["status"] == "pending"
+    assert provider.calls == []
+
+    finished = await generations.run_generation(db, started["id"])
+
+    assert finished["status"] == "succeeded"
+    assert db.rows("generations")[0]["status"] == "succeeded"
