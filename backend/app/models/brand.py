@@ -51,3 +51,13 @@ class DeleteBrandRequest(BaseModel):
 
 class LogoUploadResponse(BaseModel):
     logo_url: str
+
+
+class BrandOverview(BaseModel):
+    """What an Agent sees of a Brand when choosing one to work with."""
+
+    id: str
+    name: str
+    kit_status: str = "not_started"
+    has_active_provider_key: bool
+    active_providers: list[str]
