@@ -10,4 +10,5 @@ Users want their Agents (Claude, Codex) to work with their Brands, Brand Kits an
 ## Consequences
 
 - The backend needs a way to authenticate Agents that is not a browser Clerk session: see ADR 0002.
-- Tool calls for a Generation block for up to about two minutes, as in the web app. If an Agent client cannot wait that long, a "start, then poll" pair of tools will be needed.
+- A Generation takes up to about two minutes, longer than some Agent clients wait for one tool call (Codex stops a tool after 60 seconds by default). So Generations use a "start, then fetch" pair of tools: starting one returns its id at once, and a second tool returns its status and, once it has succeeded, a preview, the public full-size URL and its metadata. The existing `pending` and `processing` statuses carry the state in between.
+- Because a confused Agent can start Generations in a loop, and each one is paid for with the User's own Provider Key, a User can have at most 3 Agent Generations running at once.
