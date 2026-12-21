@@ -119,3 +119,23 @@ class GenerationDetailResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class AgentGeneration(BaseModel):
+    """A Generation as an Agent sees it, in any status."""
+
+    id: str
+    brand_id: str
+    status: GenerationStatusEnum
+    prompt: str
+    provider: ProviderEnum
+    model: str
+    platform_preset: PlatformPresetEnum
+    width: int
+    height: int
+    logo_mode: LogoModeEnum
+    image_url: str | None
+    error_code: str | None
+    error_message: str | None
+    created_at: datetime
+    completed_at: datetime | None
