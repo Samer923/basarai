@@ -14,7 +14,8 @@ import base64
 import json
 import logging
 from binascii import Error as BinasciiError
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from storage3.exceptions import StorageException
@@ -23,6 +24,7 @@ from supabase import Client
 from app.config import settings
 from app.core.vault import read_secret
 from app.models.generation import (
+    AgentGeneration,
     GenerateRequest,
     GenerationDetailResponse,
     GenerationHistoryItem,
@@ -37,10 +39,11 @@ from app.services.error_mapping import classify_provider_error
 from app.services.errors import (
     InternalError,
     NotFoundError,
+    ServiceError,
     UpstreamError,
     ValidationError,
 )
-from app.services.postprocess import resize_to_preset
+from app.services.postprocess import downscale_preview, resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
@@ -60,6 +63,15 @@ from app.services.watermark import apply_watermark
 logger = logging.getLogger(__name__)
 
 PROVIDER_TIMEOUT_SECONDS = 120.0
+
+# A Generation still pending or processing this long after it was created is
+# treated as failed: its background run died (for example in a server restart).
+STALE_AFTER = timedelta(minutes=10)
+
+_RUNNING_STATUSES = ("pending", "processing")
+
+SOURCE_WEB = "web"
+SOURCE_AGENT = "agent"
 
 _WATERMARK_MODES = (LogoModeEnum.watermark.value, LogoModeEnum.both.value)
 
@@ -156,10 +168,16 @@ def _brand_context(client: Client, brand_id: UUID | str, brand_name: str) -> Bra
 
 
 def start_generation(
-    client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
+    client: Client,
+    user_id: str,
+    brand_id: UUID | str,
+    request: GenerateRequest,
+    *,
+    source: str = SOURCE_WEB,
 ) -> dict:
     """Check the request and store it as a ``pending`` Generation; return its row.
 
+    ``source`` records who started it: the web app or an Agent.
     Raises NotFoundError for a Brand the User doesn't own, and ValidationError
     (LOGO_REQUIRED, NO_ACTIVE_KEY) when the Brand can't make this Generation.
     """
@@ -186,14 +204,15 @@ def start_generation(
                 "height": height,
                 "logo_mode": request.logo_mode.value,
                 "status": "pending",
+                "source": source,
             }
         )
         .execute()
         .data[0]
     )
     logger.info(
-        "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
-        row["id"], brand_id, row["provider"], row["platform_preset"], row["logo_mode"],
+        "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s source=%s",
+        row["id"], brand_id, row["provider"], row["platform_preset"], row["logo_mode"], source,
     )
     return row
 
@@ -320,9 +339,10 @@ async def run_generation(client: Client, generation_id: UUID | str) -> dict:
             raise
         raise UpstreamError(code, message) from e
     except Exception as e:
-        logger.exception(
-            "generate pipeline unexpected error generation_id=%s brand_id=%s",
-            generation_id, row["brand_id"],
+        # Only the error type: an exception message could hold a Provider Key.
+        logger.error(
+            "generate pipeline unexpected error generation_id=%s brand_id=%s error_type=%s",
+            generation_id, row["brand_id"], type(e).__name__,
         )
         _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
         raise InternalError("INTERNAL_ERROR", "Something went wrong. Please try again.") from e
@@ -335,6 +355,163 @@ async def generate(
     brand = get_owned_brand_row(client, user_id, brand_id)
     row = start_generation(client, user_id, brand_id, request)
     return _generation_response(await run_generation(client, row["id"]), brand["name"])
+
+
+# -- Agent Generations: start now, fetch later ---------------------------------
+
+# The web app's messages point at its pages; an Agent's User needs to know it's the web app.
+_AGENT_MESSAGES = {
+    "NO_ACTIVE_KEY": (
+        "This Brand has no active key for this provider. "
+        "Add or activate one on the Keys page of the Basar web app, then try again."
+    ),
+    "LOGO_REQUIRED": (
+        "This Logo Mode needs a Brand logo. "
+        "Upload one on the Settings page of the Basar web app, or use Logo Mode none or prompt."
+    ),
+}
+
+PREVIEW_MAX_SIDE = 512
+
+# Background runs are kept referenced so the event loop doesn't drop them.
+_background_runs: set[asyncio.Task] = set()
+
+
+async def _run_in_background(client: Client, generation_id: str) -> None:
+    try:
+        await run_generation(client, generation_id)
+    except ServiceError as e:
+        # run_generation has already recorded the failure on the Generation.
+        logger.info("background generation failed generation_id=%s code=%s", generation_id, e.code)
+    except Exception as e:  # noqa: BLE001 - logged by type only, then recorded
+        # Only the error type is logged: a message could hold a secret.
+        logger.error(
+            "background generation crashed generation_id=%s error_type=%s",
+            generation_id, type(e).__name__,
+        )
+        try:
+            _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
+        except Exception:  # noqa: BLE001 - best effort; the stale rule covers it
+            logger.error("could not mark generation failed generation_id=%s", generation_id)
+
+
+async def start_agent_generation(
+    client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
+) -> tuple[dict, asyncio.Task]:
+    """Store a ``pending`` Agent Generation and make its image in the background.
+
+    Returns the row at once, with the background task (awaiting it is optional).
+    Raises the same errors as ``start_generation``.
+    """
+    try:
+        row = start_generation(client, user_id, brand_id, request, source=SOURCE_AGENT)
+    except ValidationError as e:
+        if e.code in _AGENT_MESSAGES:
+            raise ValidationError(e.code, _AGENT_MESSAGES[e.code]) from e
+        raise
+    task = asyncio.get_running_loop().create_task(_run_in_background(client, row["id"]))
+    _background_runs.add(task)
+    task.add_done_callback(_background_runs.discard)
+    return row, task
+
+
+def stale_before(now: datetime | None = None) -> datetime:
+    """Running Generations created before this instant are stale (see ``STALE_AFTER``)."""
+    return (now or datetime.now(UTC)) - STALE_AFTER
+
+
+def _is_stale(row: dict) -> bool:
+    if row["status"] not in _RUNNING_STATUSES:
+        return False
+    created_at = row["created_at"]
+    if isinstance(created_at, str):
+        created_at = datetime.fromisoformat(created_at)
+    return created_at < stale_before()
+
+
+def _fail_stale(client: Client, row: dict) -> dict:
+    failed = {
+        "status": "failed",
+        "error_code": "TIMEOUT",
+        "error_message": "The Generation did not finish in time. Please start it again.",
+        "completed_at": datetime.now(UTC).isoformat(),
+    }
+    # Only while still running, so a run that just finished keeps its outcome.
+    updated = (
+        client.table("generations")
+        .update(failed)
+        .eq("id", row["id"])
+        .in_("status", list(_RUNNING_STATUSES))
+        .execute()
+    )
+    logger.info("generation stale marked failed generation_id=%s", row["id"])
+    if updated.data:
+        return updated.data[0]
+    return client.table("generations").select("*").eq("id", row["id"]).single().execute().data
+
+
+@dataclass
+class FetchedGeneration:
+    generation: AgentGeneration
+    preview_png: bytes | None
+    """A PNG about ``PREVIEW_MAX_SIDE`` px on its longest side, once succeeded."""
+
+
+def _preview(client: Client, image_path: str) -> bytes | None:
+    try:
+        stored = client.storage.from_(settings.STORAGE_BUCKET).download(image_path)
+        return downscale_preview(stored, PREVIEW_MAX_SIDE)
+    except Exception as e:  # noqa: BLE001 - no preview rather than no result
+        logger.warning("preview failed path=%s error_type=%s", image_path, type(e).__name__)
+        return None
+
+
+def get_agent_generation(
+    client: Client, user_id: str, generation_id: UUID | str
+) -> FetchedGeneration:
+    """One of the User's Generations in any status, by id alone.
+
+    A stale running Generation is recorded as failed first. Raises NotFoundError
+    (GENERATION_NOT_FOUND) for an unknown id or another User's Generation.
+    """
+    not_found = NotFoundError("GENERATION_NOT_FOUND", "Generation not found")
+    try:
+        generation_id = str(UUID(str(generation_id)))
+    except ValueError:
+        raise not_found from None
+    result = (
+        client.table("generations").select("*").eq("id", generation_id).maybe_single().execute()
+    )
+    if result is None or result.data is None:
+        raise not_found
+    row = result.data
+    try:
+        get_owned_brand_row(client, user_id, row["brand_id"])
+    except NotFoundError:
+        raise not_found from None
+
+    if _is_stale(row):
+        row = _fail_stale(client, row)
+    image_url = build_public_image_url(row.get("image_path"))
+    generation = AgentGeneration(
+        id=row["id"],
+        brand_id=row["brand_id"],
+        status=row["status"],
+        prompt=row["prompt"],
+        provider=row["provider"],
+        model=row["model"],
+        platform_preset=row["platform_preset"],
+        width=row["width"],
+        height=row["height"],
+        logo_mode=row["logo_mode"],
+        image_url=image_url,
+        error_code=row.get("error_code"),
+        error_message=row.get("error_message"),
+        created_at=row["created_at"],
+        completed_at=row.get("completed_at"),
+    )
+    preview = _preview(client, row["image_path"]) if row["status"] == "succeeded" else None
+    return FetchedGeneration(generation=generation, preview_png=preview)
 
 
 # -- history ------------------------------------------------------------------
