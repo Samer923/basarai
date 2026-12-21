@@ -38,6 +38,7 @@ from app.services.brands import get_owned_brand_row
 from app.services.error_mapping import classify_provider_error
 from app.services.errors import (
     InternalError,
+    LimitReachedError,
     NotFoundError,
     ServiceError,
     UpstreamError,
@@ -167,20 +168,9 @@ def _brand_context(client: Client, brand_id: UUID | str, brand_name: str) -> Bra
     )
 
 
-def start_generation(
-    client: Client,
-    user_id: str,
-    brand_id: UUID | str,
-    request: GenerateRequest,
-    *,
-    source: str = SOURCE_WEB,
-) -> dict:
-    """Check the request and store it as a ``pending`` Generation; return its row.
-
-    ``source`` records who started it: the web app or an Agent.
-    Raises NotFoundError for a Brand the User doesn't own, and ValidationError
-    (LOGO_REQUIRED, NO_ACTIVE_KEY) when the Brand can't make this Generation.
-    """
+def _check_request(
+    client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
+) -> None:
     brand = get_owned_brand_row(client, user_id, brand_id)
     if request.logo_mode.value in _WATERMARK_MODES and not brand.get("logo_path"):
         raise ValidationError(
@@ -189,31 +179,42 @@ def start_generation(
         )
     _active_key(client, brand_id, request.provider.value)
 
+
+def _pending_values(brand_id: UUID | str, request: GenerateRequest) -> dict:
     width, height, _label = PLATFORM_PRESETS[request.platform_preset.value]
-    row = (
-        client.table("generations")
-        .insert(
-            {
-                "id": str(uuid4()),
-                "brand_id": str(brand_id),
-                "prompt": request.prompt,
-                "provider": request.provider.value,
-                "model": MODEL_FOR_PROVIDER[request.provider.value],
-                "platform_preset": request.platform_preset.value,
-                "width": width,
-                "height": height,
-                "logo_mode": request.logo_mode.value,
-                "status": "pending",
-                "source": source,
-            }
-        )
-        .execute()
-        .data[0]
-    )
+    return {
+        "id": str(uuid4()),
+        "brand_id": str(brand_id),
+        "prompt": request.prompt,
+        "provider": request.provider.value,
+        "model": MODEL_FOR_PROVIDER[request.provider.value],
+        "platform_preset": request.platform_preset.value,
+        "width": width,
+        "height": height,
+        "logo_mode": request.logo_mode.value,
+    }
+
+
+def _log_started(row: dict) -> None:
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s source=%s",
-        row["id"], brand_id, row["provider"], row["platform_preset"], row["logo_mode"], source,
+        row["id"], row["brand_id"], row["provider"], row["platform_preset"], row["logo_mode"],
+        row.get("source"),
     )
+
+
+def start_generation(
+    client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
+) -> dict:
+    """Check the request and store it as a ``pending`` web Generation; return its row.
+
+    Raises NotFoundError for a Brand the User doesn't own, and ValidationError
+    (LOGO_REQUIRED, NO_ACTIVE_KEY) when the Brand can't make this Generation.
+    """
+    _check_request(client, user_id, brand_id, request)
+    values = {**_pending_values(brand_id, request), "status": "pending", "source": SOURCE_WEB}
+    row = client.table("generations").insert(values).execute().data[0]
+    _log_started(row)
     return row
 
 
@@ -373,6 +374,10 @@ _AGENT_MESSAGES = {
 
 PREVIEW_MAX_SIDE = 512
 
+# How many Agent Generations one User may have running at once, across all their
+# Brands, so that an Agent stuck in a loop can't run up the provider bill.
+AGENT_RUNNING_LIMIT = 3
+
 # Background runs are kept referenced so the event loop doesn't drop them.
 _background_runs: set[asyncio.Task] = set()
 
@@ -395,20 +400,57 @@ async def _run_in_background(client: Client, generation_id: str) -> None:
             logger.error("could not mark generation failed generation_id=%s", generation_id)
 
 
+def _insert_capped_agent_generation(
+    client: Client, brand_id: UUID | str, request: GenerateRequest
+) -> dict:
+    """Store a pending Agent Generation unless the User is at ``AGENT_RUNNING_LIMIT``.
+
+    The database function (migration 00019) counts and inserts under a per-User
+    lock, so parallel starts cannot slip past the cap.
+    """
+    values = _pending_values(brand_id, request)
+    rows = (
+        client.rpc(
+            "insert_capped_agent_generation",
+            {
+                **{f"p_{column}": value for column, value in values.items()},
+                "p_limit": AGENT_RUNNING_LIMIT,
+                "p_stale_before": stale_before().isoformat(),
+            },
+        )
+        .execute()
+        .data
+    )
+    if not rows:
+        logger.info("agent generation refused at the cap brand_id=%s", brand_id)
+        raise LimitReachedError(
+            "AGENT_GENERATION_LIMIT_REACHED",
+            f"There are already {AGENT_RUNNING_LIMIT} Agent Generations running for this "
+            "User, the most allowed at once. Wait for one to finish (check it with "
+            "get_generation until it succeeds or fails), then start this one again.",
+        )
+    return rows[0]
+
+
 async def start_agent_generation(
     client: Client, user_id: str, brand_id: UUID | str, request: GenerateRequest
 ) -> tuple[dict, asyncio.Task]:
     """Store a ``pending`` Agent Generation and make its image in the background.
 
     Returns the row at once, with the background task (awaiting it is optional).
-    Raises the same errors as ``start_generation``.
+    Raises the same errors as ``start_generation``, and LimitReachedError
+    (AGENT_GENERATION_LIMIT_REACHED) while the User already has
+    ``AGENT_RUNNING_LIMIT`` Agent Generations running, across all their Brands.
+    Web Generations and stale ones don't count.
     """
     try:
-        row = start_generation(client, user_id, brand_id, request, source=SOURCE_AGENT)
+        _check_request(client, user_id, brand_id, request)
     except ValidationError as e:
         if e.code in _AGENT_MESSAGES:
             raise ValidationError(e.code, _AGENT_MESSAGES[e.code]) from e
         raise
+    row = _insert_capped_agent_generation(client, brand_id, request)
+    _log_started(row)
     task = asyncio.get_running_loop().create_task(_run_in_background(client, row["id"]))
     _background_runs.add(task)
     task.add_done_callback(_background_runs.discard)

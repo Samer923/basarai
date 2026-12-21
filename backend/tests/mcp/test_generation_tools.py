@@ -152,3 +152,20 @@ def test_another_users_brand_and_generation_are_not_found(mcp, db):
     assert started["structuredContent"]["error"]["code"] == "BRAND_NOT_FOUND"
     assert fetched["isError"] is True
     assert fetched["structuredContent"]["error"]["code"] == "GENERATION_NOT_FOUND"
+
+
+def test_a_fourth_running_agent_generation_is_refused_with_wait_for_one_to_finish(mcp, db, brand):
+    for _ in range(3):
+        db.seed(
+            "generations", brand_id=brand["id"], prompt="A latte", provider="openai",
+            model="gpt-image-2", platform_preset="instagram_post", width=1080, height=1080,
+            logo_mode="none", status="processing", source="agent",
+        )
+
+    result = _start(mcp, brand)
+
+    assert result["isError"] is True
+    error = result["structuredContent"]["error"]
+    assert error["code"] == "AGENT_GENERATION_LIMIT_REACHED"
+    assert "wait" in error["message"].lower()
+    assert len(db.rows("generations")) == 3

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from app.services import generations
-from app.services.errors import NotFoundError, ValidationError
+from app.services.errors import LimitReachedError, NotFoundError, ValidationError
 from app.services.providers.base import ProviderError
 from tests import test_generation_service as web_generation_tests
 from tests.test_generation_service import OWNER, STRANGER, _request
@@ -226,3 +226,74 @@ async def test_agent_generations_appear_in_the_brands_web_history(db, provider, 
     page = generations.list_generations(db, OWNER, brand["id"])
 
     assert [item.id for item in page.items] == [started["id"]]
+
+
+# -- the cap on running Agent Generations ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_fourth_running_agent_generation_across_brands_is_refused(db, provider, brand):
+    other_brand = db.seed("brands", owner_user_id=OWNER, name="Tea Co", logo_path=None)
+    _seed(db, brand, status="pending")
+    _seed(db, brand, status="processing")
+    _seed(db, other_brand, status="pending")
+
+    with pytest.raises(LimitReachedError) as exc:
+        await generations.start_agent_generation(db, OWNER, brand["id"], _request())
+
+    assert exc.value.code == "AGENT_GENERATION_LIMIT_REACHED"
+    assert "3" in exc.value.message
+    assert "wait" in exc.value.message.lower()
+    assert len(db.rows("generations")) == 3
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_running_web_generations_dont_count_toward_the_cap(db, provider, brand):
+    for _ in range(3):
+        _seed(db, brand, status="processing", source="web")
+    _seed(db, brand, status="pending")
+    _seed(db, brand, status="pending")
+
+    started = await _start_and_finish(db, brand)
+
+    assert db.rows("generations")[-1]["id"] == started["id"]
+
+
+@pytest.mark.asyncio
+async def test_another_users_running_agent_generations_dont_count(db, provider, brand):
+    strangers_brand = db.seed("brands", owner_user_id=STRANGER, name="Coffee Co", logo_path=None)
+    for _ in range(3):
+        _seed(db, strangers_brand, status="processing")
+
+    await _start_and_finish(db, brand)
+
+
+def _finished(status):
+    return {
+        "status": status,
+        "completed_at": datetime.now(UTC).isoformat(),
+        **({"error_code": "RATE_LIMIT"} if status == "failed" else {}),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "freed",
+    [
+        _finished("succeeded"),
+        _finished("failed"),
+        {"status": "processing", "created_at": (datetime.now(UTC) - generations.STALE_AFTER - timedelta(seconds=1)).isoformat()},
+    ],
+    ids=["succeeded", "failed", "stale"],
+)
+async def test_a_finished_failed_or_stale_generation_frees_a_slot(db, provider, brand, freed):
+    _seed(db, brand, status="pending")
+    _seed(db, brand, status="processing")
+    _seed(db, brand, **freed)
+
+    started, task = await generations.start_agent_generation(db, OWNER, brand["id"], _request())
+    await task
+
+    assert started["status"] == "pending"
+

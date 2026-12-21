@@ -30,3 +30,7 @@ class UpstreamError(ServiceError):
 
 class InternalError(ServiceError):
     """Something unexpected went wrong; the message holds no details."""
+
+
+class LimitReachedError(ServiceError):
+    """The User already has as many of something running as they may have at once."""

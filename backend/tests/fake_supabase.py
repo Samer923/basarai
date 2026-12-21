@@ -229,7 +229,37 @@ class _Rpc:
         self._client.rpc_calls.append((self._name, self._params))
         if self._name == "read_vault_secret":
             return SimpleNamespace(data=self._client.vault_secrets.get(self._params["secret_id"]))
+        if self._name == "insert_capped_agent_generation":
+            return SimpleNamespace(data=self._insert_capped_agent_generation())
         return SimpleNamespace(data=None)
+
+    def _insert_capped_agent_generation(self) -> list[dict]:
+        """Mirrors supabase/migrations/00019: count the owner's running Agent rows, then insert.
+
+        The fake runs one call at a time, so it needs no stand-in for the advisory lock.
+        """
+        p = self._params
+        brands = self._client.tables.get("brands", [])
+        brand = next((b for b in brands if b["id"] == p["p_brand_id"]), None)
+        if brand is None:
+            raise APIError({"message": f"brand {p['p_brand_id']} not found", "code": "P0002"})
+        owned = {b["id"] for b in brands if b["owner_user_id"] == brand["owner_user_id"]}
+        stale_before = datetime.fromisoformat(p["p_stale_before"])
+        running = [
+            g for g in self._client.tables.get("generations", [])
+            if g["brand_id"] in owned
+            and g.get("source", "web") == "agent"
+            and g["status"] in ("pending", "processing")
+            and _sortable(g["created_at"]) >= stale_before
+        ]
+        if len(running) >= p["p_limit"]:
+            return []
+        columns = (
+            "id", "brand_id", "prompt", "provider", "model", "platform_preset",
+            "width", "height", "logo_mode",
+        )
+        row = {c: p[f"p_{c}"] for c in columns}
+        return [deepcopy(self._client._insert("generations", {**row, "status": "pending", "source": "agent"}))]
 
 
 class FakeSupabaseClient:
