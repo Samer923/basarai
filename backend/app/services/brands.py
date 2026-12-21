@@ -16,12 +16,14 @@ from supabase import Client
 from app.config import settings
 from app.core.vault import delete_secret
 from app.models.brand import BrandListItem, BrandResponse, validate_brand_name
+from app.models.kit import KitStatusEnum
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
 logger = logging.getLogger(__name__)
 
-MAX_LOGO_BYTES = 5 * 1024 * 1024
-LOGO_MAX_SIZE = (512, 512)
+_LOGO_MAX_MB = 5
+_LOGO_MAX_BYTES = _LOGO_MAX_MB * 1024 * 1024
+_LOGO_MAX_PX = 512
 _LOGO_FORMATS = {
     "PNG": ("png", "image/png"),
     "JPEG": ("jpg", "image/jpeg"),
@@ -61,47 +63,56 @@ def _kit_status(client: Client, brand_id: str) -> str:
         .execute()
     )
     if result is None or result.data is None:
-        return "not_started"
+        return KitStatusEnum.not_started.value
     return result.data["status"]
+
+
+def _brand_fields(row: dict, kit_status: str) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "logo_url": build_logo_url(row.get("logo_path"), row.get("updated_at")),
+        "kit_status": kit_status,
+        "created_at": row["created_at"],
+    }
 
 
 def _brand_response(client: Client, row: dict) -> BrandResponse:
     return BrandResponse(
-        id=row["id"],
-        name=row["name"],
-        logo_url=build_logo_url(row.get("logo_path"), row.get("updated_at")),
-        kit_status=_kit_status(client, row["id"]),
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        **_brand_fields(row, _kit_status(client, row["id"])), updated_at=row["updated_at"]
     )
 
 
-def _clean_name(name: str) -> str:
+def _validated_name(name: str) -> str:
     try:
         return validate_brand_name(name)
     except ValueError as e:
         raise ValidationError("VALIDATION_ERROR", str(e)) from e
 
 
-def _is_duplicate_name(error: APIError) -> bool:
-    return "uq_brands_owner_name_ci" in str(error) or "duplicate key" in str(error)
-
-
-def create_brand(client: Client, user_id: str, name: str) -> BrandResponse:
-    name = _clean_name(name)
+def _write_brand_row(query) -> dict:
+    """Run a brands insert or update, reporting a name the User already has as a conflict."""
     try:
-        result = (
-            client.table("brands")
-            .insert({"owner_user_id": user_id, "name": name})
-            .execute()
-        )
+        return query.execute().data[0]
     except APIError as e:
-        if _is_duplicate_name(e):
+        if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
             raise ConflictError(
                 "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
             ) from e
         raise
-    return _brand_response(client, result.data[0])
+
+
+def _remove_quietly(client: Client, path: str, context: str) -> None:
+    try:
+        client.storage.from_(settings.STORAGE_BUCKET).remove([path])
+    except Exception as e:
+        logger.warning(f"Failed to delete {context} {path}: {e}", exc_info=True)
+
+
+def create_brand(client: Client, user_id: str, name: str) -> BrandResponse:
+    name = _validated_name(name)
+    row = _write_brand_row(client.table("brands").insert({"owner_user_id": user_id, "name": name}))
+    return _brand_response(client, row)
 
 
 def get_brand(client: Client, user_id: str, brand_id: UUID | str) -> BrandResponse:
@@ -128,11 +139,7 @@ def list_brands(client: Client, user_id: str) -> list[BrandListItem]:
         kit_statuses = {k["brand_id"]: k["status"] for k in kit_result.data or []}
     return [
         BrandListItem(
-            id=row["id"],
-            name=row["name"],
-            logo_url=build_logo_url(row.get("logo_path"), row.get("updated_at")),
-            kit_status=kit_statuses.get(row["id"], "not_started"),
-            created_at=row["created_at"],
+            **_brand_fields(row, kit_statuses.get(row["id"], KitStatusEnum.not_started.value))
         )
         for row in rows
     ]
@@ -140,23 +147,11 @@ def list_brands(client: Client, user_id: str) -> list[BrandListItem]:
 
 def rename_brand(client: Client, user_id: str, brand_id: UUID | str, name: str) -> BrandResponse:
     brand = get_owned_brand_row(client, user_id, brand_id)
-    name = _clean_name(name)
+    name = _validated_name(name)
     if name == brand["name"]:
         return _brand_response(client, brand)
-    try:
-        result = (
-            client.table("brands")
-            .update({"name": name})
-            .eq("id", str(brand_id))
-            .execute()
-        )
-    except APIError as e:
-        if _is_duplicate_name(e):
-            raise ConflictError(
-                "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
-            ) from e
-        raise
-    return _brand_response(client, result.data[0])
+    row = _write_brand_row(client.table("brands").update({"name": name}).eq("id", str(brand_id)))
+    return _brand_response(client, row)
 
 
 def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_name: str) -> None:
@@ -164,8 +159,6 @@ def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_nam
     brand = get_owned_brand_row(client, user_id, brand_id)
     if confirm_name != brand["name"]:
         raise ValidationError("NAME_MISMATCH", "Confirmation name does not match brand name")
-    bucket = client.storage.from_(settings.STORAGE_BUCKET)
-
     gen_result = (
         client.table("generations")
         .select("image_path")
@@ -174,16 +167,10 @@ def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_nam
         .execute()
     )
     for gen in gen_result.data or []:
-        try:
-            bucket.remove([gen["image_path"]])
-        except Exception as e:
-            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}", exc_info=True)
+        _remove_quietly(client, gen["image_path"], "generation image")
 
     if brand.get("logo_path"):
-        try:
-            bucket.remove([brand["logo_path"]])
-        except Exception as e:
-            logger.warning(f"Failed to delete logo {brand['logo_path']}: {e}", exc_info=True)
+        _remove_quietly(client, brand["logo_path"], "logo")
 
     keys_result = (
         client.table("provider_keys")
@@ -201,22 +188,15 @@ def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_nam
     client.table("brands").delete().eq("id", str(brand_id)).execute()
 
 
-def _remove_quietly(client: Client, path: str, context: str) -> None:
-    try:
-        client.storage.from_(settings.STORAGE_BUCKET).remove([path])
-    except Exception as e:
-        logger.warning(f"Failed to delete {context} {path}: {e}", exc_info=True)
-
-
 def upload_logo(client: Client, user_id: str, brand_id: UUID | str, file_bytes: bytes) -> str:
-    """Store a Brand's logo, resized to fit 512 px, and return its public URL."""
+    """Store a Brand's logo, resized to fit the size limit, and return its public URL."""
     brand = get_owned_brand_row(client, user_id, brand_id)
 
-    if len(file_bytes) > MAX_LOGO_BYTES:
-        raise ValidationError("VALIDATION_ERROR", "File size exceeds 5 MB limit")
+    if len(file_bytes) > _LOGO_MAX_BYTES:
+        raise ValidationError("VALIDATION_ERROR", f"File size exceeds {_LOGO_MAX_MB} MB limit")
     try:
         img = Image.open(io.BytesIO(file_bytes))
-        img.thumbnail(LOGO_MAX_SIZE)
+        img.thumbnail((_LOGO_MAX_PX, _LOGO_MAX_PX))
     except Exception as e:
         logger.warning(f"Image processing failed: {e}")
         raise ValidationError("VALIDATION_ERROR", "Invalid or corrupted image file") from e

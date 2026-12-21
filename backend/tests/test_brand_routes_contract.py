@@ -222,3 +222,17 @@ def test_put_kit_with_an_invalid_color_is_400(web):
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_put_kit_repairs_a_stored_kit_that_breaks_todays_rules(web, db):
+    brand_id = _create(web)["id"]
+    db.seed("brand_kits", brand_id=brand_id, tagline="Old", tone="grumpy", audience="x", colors=[], status="in_progress")
+
+    response = web.put(
+        f"/brands/{brand_id}/kit",
+        json={"answers": {"tone": "casual", "audience": "Commuters", "colors": ["#112233"]}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "complete"
+    assert response.json()["answers"]["tagline"] is None

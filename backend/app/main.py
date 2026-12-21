@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.routers.service_errors import service_error_handler
+from app.services.errors import ServiceError
 
 
 @asynccontextmanager
@@ -37,6 +39,7 @@ app.include_router(brands.router)
 app.include_router(keys.router)
 app.include_router(kit.router)
 app.include_router(generations.router)
+app.add_exception_handler(ServiceError, service_error_handler)
 
 
 @app.exception_handler(HTTPException)

@@ -12,9 +12,7 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
-from app.routers.service_errors import to_http_error
 from app.services import brands as brand_service
-from app.services.errors import ServiceError
 
 router = APIRouter(prefix="/brands", tags=["brands"])
 
@@ -23,10 +21,7 @@ router = APIRouter(prefix="/brands", tags=["brands"])
 async def create_brand(
     body: CreateBrandRequest, current_user: User = Depends(get_current_user)
 ):
-    try:
-        return brand_service.create_brand(get_service_client(), current_user.id, body.name)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    return brand_service.create_brand(get_service_client(), current_user.id, body.name)
 
 
 @router.get("", response_model=list[BrandListItem])
@@ -36,10 +31,7 @@ async def list_brands(current_user: User = Depends(get_current_user)):
 
 @router.get("/{brand_id}", response_model=BrandResponse)
 async def get_brand(brand_id: UUID, current_user: User = Depends(get_current_user)):
-    try:
-        return brand_service.get_brand(get_service_client(), current_user.id, brand_id)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    return brand_service.get_brand(get_service_client(), current_user.id, brand_id)
 
 
 @router.patch("/{brand_id}", response_model=BrandResponse)
@@ -48,10 +40,7 @@ async def update_brand(
     body: UpdateBrandRequest,
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        return brand_service.rename_brand(get_service_client(), current_user.id, brand_id, body.name)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    return brand_service.rename_brand(get_service_client(), current_user.id, brand_id, body.name)
 
 
 @router.delete("/{brand_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -60,10 +49,7 @@ async def delete_brand(
     body: DeleteBrandRequest,
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        brand_service.delete_brand(get_service_client(), current_user.id, brand_id, body.confirm_name)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    brand_service.delete_brand(get_service_client(), current_user.id, brand_id, body.confirm_name)
 
 
 @router.post("/{brand_id}/logo", response_model=LogoUploadResponse)
@@ -73,16 +59,10 @@ async def upload_logo(
     current_user: User = Depends(get_current_user),
 ):
     file_bytes = await file.read()
-    try:
-        logo_url = brand_service.upload_logo(get_service_client(), current_user.id, brand_id, file_bytes)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    logo_url = brand_service.upload_logo(get_service_client(), current_user.id, brand_id, file_bytes)
     return LogoUploadResponse(logo_url=logo_url)
 
 
 @router.delete("/{brand_id}/logo", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_logo(brand_id: UUID, current_user: User = Depends(get_current_user)):
-    try:
-        brand_service.delete_logo(get_service_client(), current_user.id, brand_id)
-    except ServiceError as e:
-        raise to_http_error(e) from e
+    brand_service.delete_logo(get_service_client(), current_user.id, brand_id)

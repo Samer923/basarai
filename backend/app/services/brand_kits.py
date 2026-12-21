@@ -30,33 +30,21 @@ def _fetch_kit_row(client: Client, brand_id: UUID | str) -> dict | None:
     return result.data if result is not None else None
 
 
-def _answers_from_row(row: dict | None) -> KitAnswers:
-    if row is None:
-        return KitAnswers()
-    return KitAnswers(
-        tagline=row.get("tagline"),
-        tone=row.get("tone"),
-        audience=row.get("audience"),
-        colors=row.get("colors") or [],
-        avoid_words=row.get("avoid_words"),
-    )
+def _stored_answers(row: dict | None) -> dict[str, Any]:
+    """The answers as stored, unvalidated: a stored Kit may break today's rules."""
+    row = row or {}
+    answers = {field: row.get(field) for field in _ANSWER_FIELDS}
+    answers["colors"] = answers["colors"] or []
+    return answers
 
 
 def _kit_response(brand: dict, row: dict | None) -> KitResponse:
-    if row is None:
-        return KitResponse(
-            brand_id=brand["id"],
-            brand_name=brand["name"],
-            answers=KitAnswers(),
-            summary=None,
-            status=KitStatusEnum.not_started,
-            completed_at=None,
-            updated_at=None,
-        )
+    answers = KitAnswers(**_stored_answers(row))
+    row = row or {}
     return KitResponse(
         brand_id=brand["id"],
         brand_name=brand["name"],
-        answers=_answers_from_row(row),
+        answers=answers,
         summary=row.get("summary"),
         status=row.get("status", KitStatusEnum.not_started),
         completed_at=row.get("completed_at"),
@@ -93,21 +81,12 @@ def update_brand_kit(
         )
 
     existing = _fetch_kit_row(client, brand_id)
-    merged = {**_answers_from_row(existing).model_dump(), **changes}
-    a = _validated_answers(merged)
-    tone = a.tone.value if a.tone else None
+    # Only the merged result is validated, so a stored Kit that breaks today's
+    # rules can still be replaced.
+    answers = _validated_answers({**_stored_answers(existing), **changes}).model_dump(mode="json")
 
-    new_status = derive_status(
-        tagline=a.tagline, tone=tone, audience=a.audience, colors=a.colors, avoid_words=a.avoid_words
-    )
-    summary = derive_summary(
-        brand_name=brand["name"],
-        tagline=a.tagline,
-        tone=tone,
-        audience=a.audience,
-        colors=a.colors,
-        avoid_words=a.avoid_words,
-    )
+    new_status = derive_status(**answers)
+    summary = derive_summary(brand_name=brand["name"], **answers)
     if new_status != KitStatusEnum.complete:
         completed_at = None
     elif (
@@ -121,11 +100,7 @@ def update_brand_kit(
 
     payload = {
         "brand_id": str(brand_id),
-        "tagline": a.tagline,
-        "tone": tone,
-        "audience": a.audience,
-        "colors": a.colors,
-        "avoid_words": a.avoid_words,
+        **answers,
         "summary": summary,
         "status": new_status.value,
         "completed_at": completed_at,
