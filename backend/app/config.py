@@ -1,4 +1,11 @@
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Which dotenv file Settings reads. The test suite sets BASAR_ENV_FILE=""
+# so a developer's backend/.env cannot decide what the tests see; normal
+# runs leave it unset and read .env as before.
+_ENV_FILE = os.environ.get("BASAR_ENV_FILE", ".env") or None
 
 
 class Settings(BaseSettings):
@@ -21,7 +28,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001,http://localhost,http://localhost:3000"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
