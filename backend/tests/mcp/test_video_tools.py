@@ -10,21 +10,10 @@ from PIL import Image
 
 from app.config import settings
 from app.core import vault
+from app.mcp.tools import generations as generations_tools
 from app.services import presets, videos
 from app.services.providers.base import ProviderError
-from tests.video_fakes import CLIP, FakeFfmpeg, FakeOmni, Script
-
-
-def _jpeg(size) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", size, "navy").save(out, format="JPEG")
-    return out.getvalue()
-
-
-def _png(size) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", size, "white").save(out, format="PNG")
-    return out.getvalue()
+from tests.video_fakes import CLIP, FakeFfmpeg, FakeOmni, Script, jpeg_bytes, seed_image
 
 
 @pytest.fixture
@@ -33,7 +22,7 @@ def omni(db, monkeypatch):
     ffmpeg = FakeFfmpeg()
     monkeypatch.setattr(vault, "get_service_client", lambda: db)
     monkeypatch.setattr(videos, "omni", fake)
-    monkeypatch.setattr(videos, "first_frame_jpeg", lambda _mp4: _jpeg((720, 1280)))
+    monkeypatch.setattr(videos, "first_frame_jpeg", lambda _mp4: jpeg_bytes())
     monkeypatch.setattr(videos, "stamp_logo", ffmpeg.stamp_logo)
 
     async def no_wait(_seconds):
@@ -91,15 +80,14 @@ def test_generate_video_is_offered_and_says_what_a_video_costs_and_how_long_it_t
     assert "instagram_reel" in presets and "instagram_post" not in presets
 
 
-def test_generate_video_description_follows_the_price_table_and_limits_in_code(
-    db, make_access_token, monkeypatch, request
+def test_generate_video_description_follows_the_cost_estimate_table_and_limits_in_code(
+    monkeypatch,
 ):
     monkeypatch.setattr(presets, "VIDEO_PRICE_PER_SECOND_USD", 0.1)
     monkeypatch.setattr(videos, "RUNNING_LIMIT", 5)
     monkeypatch.setattr(videos, "VIDEO_TIME_LIMIT", timedelta(minutes=7))
-    mcp = request.getfixturevalue("mcp")
 
-    description = mcp.list_tools()["generate_video"]["description"]
+    description = generations_tools.generate_video_description()
 
     assert "$0.40 for 4 s, $0.80 for 8 s (the default) and $1.20 for 12 s" in description
     assert "At most 5 Generations" in description
@@ -138,20 +126,8 @@ def test_a_video_starts_pending_with_its_cost_then_comes_back_with_its_first_fra
     assert db.storage_objects[(settings.VIDEO_STORAGE_BUCKET, f"brands/{brand['id']}/generations/{meta['id']}.mp4")] == CLIP
 
 
-def _seed_image(db, brand, **overrides):
-    path = f"brands/{brand['id']}/generations/square.png"
-    db.storage_objects[(settings.STORAGE_BUCKET, path)] = _png((1080, 1080))
-    row = {
-        "brand_id": brand["id"], "prompt": "A latte", "provider": "gemini", "model": "m",
-        "platform_preset": "instagram_post", "width": 1080, "height": 1080,
-        "logo_mode": "none", "status": "succeeded", "image_path": path,
-        **overrides,
-    }
-    return db.seed("generations", **row)
-
-
 def test_a_started_video_names_its_start_image_and_warns_of_the_crop(mcp, db, brand, omni):
-    image = _seed_image(db, brand)
+    image = seed_image(db, brand)
 
     started = _start(mcp, brand, start_image_generation_id=image["id"])
 
@@ -248,63 +224,72 @@ def test_deleting_a_running_video_asks_google_to_stop_it(mcp, db, brand, omni):
     assert "stop" in mcp.list_tools()["delete_generation"]["description"].lower()
 
 
-def _refusal(result, db, stored_before=0):
-    assert result["isError"] is True
-    assert len(db.rows("generations")) == stored_before
-    return result["structuredContent"]["error"]
+def _failed_start_image(mcp, db, brand):
+    return brand, {"start_image_generation_id": seed_image(db, brand, status="failed")["id"]}
+
+
+def _a_video_as_start_image(mcp, db, brand):
+    video = seed_image(
+        db, brand, size=(720, 1280), kind="video", platform_preset="instagram_reel"
+    )
+    return brand, {"start_image_generation_id": video["id"]}
+
+
+def _another_brands_start_image(mcp, db, brand):
+    other = db.seed("brands", owner_user_id=mcp.user_id, name="Tea Co")
+    return brand, {"start_image_generation_id": seed_image(db, other)["id"]}
+
+
+def _a_key_flagged_without_video_access(mcp, db, brand):
+    [key] = db.tables["provider_keys"]
+    key["no_video_access_at"] = "2026-12-29T10:00:00+00:00"
+    return brand, {}
+
+
+def _a_watermark_without_a_logo(mcp, db, brand):
+    return brand, {"logo_mode": "watermark"}
+
+
+def _both_without_a_logo(mcp, db, brand):
+    return brand, {"logo_mode": "both"}
+
+
+def _another_users_brand(mcp, db, brand):
+    return db.seed("brands", owner_user_id="someone-else", name="Not Mine"), {}
 
 
 @pytest.mark.parametrize(
-    "start_image",
+    "setup, code, phrase",
     [
-        {"status": "failed"},
-        {"kind": "video", "platform_preset": "instagram_reel", "width": 720, "height": 1280},
+        (_failed_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_a_video_as_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_another_brands_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_a_key_flagged_without_video_access, "VIDEO_NOT_AVAILABLE", "turn on billing"),
+        (_a_watermark_without_a_logo, "LOGO_REQUIRED", "upload one on the Settings page"),
+        (_both_without_a_logo, "LOGO_REQUIRED", "upload one on the Settings page"),
+        (_another_users_brand, "BRAND_NOT_FOUND", "not found"),
     ],
-    ids=["failed image", "a video"],
+    ids=[
+        "a failed image", "a video", "another Brand's image", "a flagged key",
+        "watermark without a logo", "both without a logo", "another User's Brand",
+    ],
 )
-def test_a_start_image_that_is_not_a_succeeded_image_is_refused(mcp, db, brand, omni, start_image):
-    image = _seed_image(db, brand, **start_image)
+def test_what_the_service_refuses_reaches_the_agent_as_a_structured_error(
+    mcp, db, brand, omni, setup, code, phrase
+):
+    # The service's own tests hold these rules; this is the MCP seam: a refusal comes back
+    # as isError with the code and the wording, not as a server error, and stores nothing.
+    target, arguments = setup(mcp, db, brand)
+    stored = len(db.rows("generations"))
 
-    error = _refusal(_start(mcp, brand, start_image_generation_id=image["id"]), db, stored_before=1)
+    result = _start(mcp, target, **arguments)
 
-    assert error["code"] == "START_IMAGE_INVALID"
-    assert "succeeded image Generation of this Brand" in error["message"]
-
-
-def test_another_brands_image_is_refused_as_a_start_image(mcp, db, brand, omni):
-    other = db.seed("brands", owner_user_id=mcp.user_id, name="Tea Co")
-    image = _seed_image(db, other)
-
-    error = _refusal(_start(mcp, brand, start_image_generation_id=image["id"]), db, stored_before=1)
-
-    assert error["code"] == "START_IMAGE_INVALID"
-
-
-def test_a_key_flagged_without_video_access_is_refused_with_what_to_do(mcp, db, brand, omni):
-    [key] = db.tables["provider_keys"]
-    key["no_video_access_at"] = "2026-12-29T10:00:00+00:00"
-
-    error = _refusal(_start(mcp, brand), db)
-
-    assert error["code"] == "VIDEO_NOT_AVAILABLE"
-    assert "turn on billing" in error["message"] and "Check again" in error["message"]
+    assert result["isError"] is True
+    error = result["structuredContent"]["error"]
+    assert error["code"] == code
+    assert phrase in error["message"]
+    assert len(db.rows("generations")) == stored
     assert omni.created == []
-
-
-@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
-def test_stamping_a_logo_the_brand_has_not_uploaded_is_refused(mcp, db, brand, omni, logo_mode):
-    error = _refusal(_start(mcp, brand, logo_mode=logo_mode), db)
-
-    assert error["code"] == "LOGO_REQUIRED"
-    assert "upload one on the Settings page" in error["message"]
-
-
-def test_a_video_for_another_users_brand_is_not_found(mcp, db, omni):
-    theirs = db.seed("brands", owner_user_id="someone-else", name="Not Mine")
-
-    error = _refusal(_start(mcp, theirs), db)
-
-    assert error["code"] == "BRAND_NOT_FOUND"
 
 
 def test_a_failed_video_comes_back_with_the_web_apps_error_code_and_message(mcp, db, brand, omni):

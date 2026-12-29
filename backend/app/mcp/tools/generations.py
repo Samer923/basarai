@@ -5,7 +5,6 @@ stops a tool after 60 seconds), so the Agent fetches the Generation until it is 
 """
 
 import base64
-from typing import Literal
 from uuid import UUID
 
 import pydantic
@@ -23,6 +22,7 @@ from app.models.generation import (
     ImagePresetEnum,
     LogoModeEnum,
     ProviderEnum,
+    VideoLengthSeconds,
     VideoPresetEnum,
     VideoRequest,
 )
@@ -47,28 +47,40 @@ class StartedGeneration(BaseModel):
     warnings: list[str]
 
     @classmethod
-    def of(cls, row: dict) -> "StartedGeneration":
+    def from_row(cls, row: dict) -> "StartedGeneration":
+        """The Generation just stored, as the Agent sees it."""
         fields = generation_fields(row)
-        return cls(**{name: fields[name] for name in cls.model_fields})
+        return cls(
+            id=fields["id"],
+            status=fields["status"],
+            kind=fields["kind"],
+            length_seconds=fields["length_seconds"],
+            start_image_generation_id=fields["start_image_generation_id"],
+            cost_estimate_usd=fields["cost_estimate_usd"],
+            image_url=fields["image_url"],
+            video_url=fields["video_url"],
+            warnings=fields["warnings"],
+        )
 
 
-def _price(seconds: int) -> str:
+def _cost_estimate_label(seconds: int) -> str:
     return f"${presets.video_cost_estimate_usd(seconds):.2f} for {seconds} s"
 
 
 def generate_video_description() -> str:
-    """generate_video's description, with the prices and limits Basar enforces today."""
+    """generate_video's description, with the Cost Estimates and limits Basar enforces today."""
     *shorter, longest = presets.VIDEO_LENGTHS_SECONDS
-    prices = ", ".join(
-        _price(s) + (" (the default)" if s == DEFAULT_VIDEO_LENGTH else "") for s in shorter
-    ) + f" and {_price(longest)}"
+    cost_estimates = ", ".join(
+        _cost_estimate_label(s) + (" (the default)" if s == DEFAULT_VIDEO_LENGTH else "")
+        for s in shorter
+    ) + f" and {_cost_estimate_label(longest)}"
     lengths = ", ".join(str(s) for s in shorter) + f" or {longest}"
     minutes = int(videos.VIDEO_TIME_LIMIT.total_seconds() // 60)
     limit = videos.RUNNING_LIMIT
     return f"""Start making an on-brand video with sound for a Brand; returns the Generation id at once.
 
 Google makes it on the Brand's Gemini key, which must be on a paid plan:
-about {prices}, on the User's own Gemini bill. Tell the User the price
+about {cost_estimates}, on the User's own Gemini bill. Tell the User the price
 before starting one, and make only the videos the User asked for.
 Videos usually take under a minute, sometimes a few; Basar cancels one
 after {minutes} minutes. Call get_generation with the returned id until its
@@ -154,7 +166,7 @@ def register(server: MCPServer) -> None:
         row = await generations.start_agent_generation(
             service_client(), current_user_id(), brand_id, request
         )
-        return StartedGeneration.of(row)
+        return StartedGeneration.from_row(row)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -170,7 +182,7 @@ def register(server: MCPServer) -> None:
         brand_id: UUID,
         prompt: str,
         platform_preset: VideoPresetEnum,
-        length_seconds: Literal[4, 8, 12] = DEFAULT_VIDEO_LENGTH,
+        length_seconds: VideoLengthSeconds = DEFAULT_VIDEO_LENGTH,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
         start_image_generation_id: UUID | None = None,
     ) -> StartedGeneration:
@@ -187,7 +199,7 @@ def register(server: MCPServer) -> None:
         row = await videos.start_video_generation(
             service_client(), current_user_id(), brand_id, request, source=GenerationSourceEnum.agent
         )
-        return StartedGeneration.of(row)
+        return StartedGeneration.from_row(row)
 
     @server.tool(annotations=ToolAnnotations(title="Get a Generation", read_only_hint=True))
     def get_generation(generation_id: UUID) -> CallToolResult:

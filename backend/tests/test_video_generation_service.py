@@ -13,7 +13,15 @@ from app.services.providers.base import ProviderError
 from tests import test_generation_service as web_generation_tests
 from tests.test_generation_service import OWNER, STRANGER
 from tests.test_generation_service import _request as _image_request
-from tests.video_fakes import CLIP, FakeClock, FakeFfmpeg, FakeOmni, Script
+from tests.video_fakes import (
+    CLIP,
+    FakeClock,
+    FakeFfmpeg,
+    FakeOmni,
+    Script,
+    png_bytes,
+    seed_image,
+)
 
 # The fake Supabase and a Brand with OpenAI and Gemini keys.
 db = web_generation_tests.db
@@ -591,7 +599,7 @@ def _complete_kit(db, brand):
 
 
 def _with_logo(db, brand) -> bytes:
-    logo = web_generation_tests._png((40, 40), "blue")
+    logo = png_bytes((40, 40), "blue")
     path = f"brands/{brand['id']}/logo.png"
     db.storage_objects[(settings.STORAGE_BUCKET, path)] = logo
     db.table("brands").update({"logo_path": path}).eq("id", brand["id"]).execute()
@@ -658,21 +666,9 @@ async def test_a_failed_stamp_counts_as_a_failed_copy(db, brand, omni, ffmpeg):
     assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
 
 
-def _seed_image(db, brand, **overrides) -> dict:
-    path = f"brands/{brand['id']}/generations/start.png"
-    db.storage_objects[(settings.STORAGE_BUCKET, path)] = web_generation_tests._png((64, 64))
-    row = {
-        "brand_id": brand["id"], "prompt": "A croissant", "provider": "openai",
-        "model": "gpt-image-2", "platform_preset": "instagram_post", "width": 1080,
-        "height": 1080, "logo_mode": "none", "status": "succeeded", "image_path": path,
-        "completed_at": datetime.now(UTC).isoformat(), **overrides,
-    }
-    return db.seed("generations", **row)
-
-
 @pytest.mark.asyncio
 async def test_a_start_image_is_sent_as_the_first_frame_and_remembered(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand, platform_preset="instagram_story", width=1080, height=1920)
+    start = seed_image(db, brand, platform_preset="instagram_story", width=1080, height=1920)
 
     await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
@@ -686,7 +682,7 @@ async def test_a_start_image_is_sent_as_the_first_frame_and_remembered(db, brand
 
 @pytest.mark.asyncio
 async def test_a_start_image_of_another_shape_is_allowed_with_a_crop_warning(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand)  # 1:1
+    start = seed_image(db, brand)  # 1:1
 
     started = await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
@@ -696,8 +692,8 @@ async def test_a_start_image_of_another_shape_is_allowed_with_a_crop_warning(db,
 @pytest.mark.asyncio
 async def test_a_start_image_must_be_a_succeeded_image_of_the_same_brand(db, brand, omni, ffmpeg):
     other_brand = db.seed("brands", owner_user_id=OWNER, name="Tea Co", logo_path=None)
-    failed = _seed_image(db, brand, status="failed", image_path=None, error_code="TIMEOUT")
-    elsewhere = _seed_image(db, other_brand)
+    failed = seed_image(db, brand, status="failed", image_path=None, error_code="TIMEOUT")
+    elsewhere = seed_image(db, other_brand)
     a_video = _seed_running(db, brand, status="failed", error_code="TIMEOUT",
                             completed_at=datetime.now(UTC).isoformat())
 
@@ -713,7 +709,7 @@ async def test_a_start_image_must_be_a_succeeded_image_of_the_same_brand(db, bra
 @pytest.mark.asyncio
 async def test_google_refusing_the_logo_beside_a_start_image_falls_back_to_words(db, brand, omni, ffmpeg):
     _with_logo(db, brand)
-    start = _seed_image(db, brand)
+    start = seed_image(db, brand)
     omni.refuse_logo_with_start_image = True
 
     await _start_and_finish(db, brand, start_image_generation_id=start["id"], logo_mode="prompt")
@@ -726,7 +722,7 @@ async def test_google_refusing_the_logo_beside_a_start_image_falls_back_to_words
 
 @pytest.mark.asyncio
 async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand)
+    start = seed_image(db, brand)
     await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
     await generation_history.delete_generation(db, OWNER, brand["id"], start["id"])
@@ -740,7 +736,7 @@ async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, o
 
 
 def _history_fixture(db, brand, clock):
-    image = _seed_image(db, brand)
+    image = seed_image(db, brand)
     finished = _seed_running(db, brand, status="succeeded", provider_request_id="i-1",
                              video_path="v.mp4", poster_path="v.jpg",
                              completed_at=clock.now().isoformat())
