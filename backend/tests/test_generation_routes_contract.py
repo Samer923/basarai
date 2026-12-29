@@ -11,6 +11,7 @@ from app.core.auth import User, get_current_user
 from app.main import app
 from app.routers import generations as generations_router
 from app.services import generations as generation_service
+from app.services import videos as video_service
 from app.services.providers.base import ProviderError, ProviderResult
 from tests.fake_supabase import FakeSupabaseClient
 
@@ -109,7 +110,8 @@ def _generate(web, brand_id, **overrides):
 GENERATION_FIELDS = {
     "id", "prompt", "provider", "model", "platform_preset", "width", "height",
     "logo_mode", "status", "image_url", "download_filename", "error_code",
-    "error_message", "created_at", "completed_at",
+    "error_message", "created_at", "completed_at", "kind", "video_url", "cost_estimate_usd",
+    "poster_url", "length_seconds", "start_image_generation_id", "warnings",
 }
 
 
@@ -129,6 +131,15 @@ def test_generate_returns_the_succeeded_generation(web, db, brand):
     assert body["image_url"].endswith(f"/brands/{brand['id']}/generations/{body['id']}.png")
     assert body["download_filename"].endswith(".png")
     assert body["error_code"] is None
+    assert (body["kind"], body["video_url"], body["cost_estimate_usd"]) == ("image", None, None)
+
+
+def test_generate_refuses_a_video_preset(web, db, brand):
+    response = _generate(web, brand["id"], platform_preset="instagram_reel")
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert db.rows("generations") == []
 
 
 def test_generate_stores_the_png_at_the_preset_size(web, db, brand):
@@ -234,6 +245,32 @@ def test_generate_unclassified_provider_exception_is_502(web, db, provider, bran
     assert row["status"] == "failed"
 
 
+# -- options ------------------------------------------------------------------
+
+
+def test_generation_options_list_preset_kinds_and_priced_video_lengths(web):
+    response = web.get("/generation-options")
+
+    assert response.status_code == 200
+    body = response.json()
+    presets = {p["id"]: p for p in body["presets"]}
+    assert len(presets) == 22
+    assert presets["instagram_post"]["kind"] == "image"
+    assert presets["youtube_short"] == {
+        "id": "youtube_short", "name": "YouTube Short", "width": 720, "height": 1280,
+        "kind": "video",
+    }
+    assert body["video_lengths"] == [
+        {"seconds": 4, "cost_estimate_usd": 0.28},
+        {"seconds": 8, "cost_estimate_usd": 0.56},
+        {"seconds": 12, "cost_estimate_usd": 0.83},
+    ]
+
+
+def test_generation_options_need_a_signed_in_user(client):
+    assert client.get("/generation-options").status_code == 401
+
+
 # -- history ------------------------------------------------------------------
 
 
@@ -264,18 +301,21 @@ def test_history_lists_terminal_generations_newest_first(web, db, brand):
         db, brand, created_at="2026-06-02T10:00:00+00:00", status="failed",
         error_code="RATE_LIMIT", error_message="Rate limit exceeded",
     )
-    # Still running (recent): left out. A stale one would be listed as failed.
+    # A running image (recent): left out. A stale one would be listed as failed.
     _seed_generation(db, brand, status="pending")
 
     response = web.get(f"/brands/{brand['id']}/generations")
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"items", "next_cursor", "page_size"}
+    assert set(body) == {"items", "next_cursor", "page_size", "counts"}
+    assert body["counts"] == {"image": 2, "video": 0, "everything": 2}
     assert body["page_size"] == 24
     assert body["next_cursor"] is None
     assert [item["id"] for item in body["items"]] == [new["id"], old["id"]]
     assert body["items"][0]["error_message"] == "Rate limit exceeded"
+    for item in body["items"]:
+        assert (item["kind"], item["video_url"], item["cost_estimate_usd"]) == ("image", None, None)
 
 
 def test_history_pages_with_a_cursor(web, db, brand):
@@ -413,3 +453,68 @@ def test_delete_a_missing_generation_is_404(web, brand):
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "GENERATION_NOT_FOUND"
+
+
+# -- videos --------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_background(monkeypatch):
+    """Keep the video run out of the request: TestClient's loop ends with the request."""
+    started = []
+
+    def collect(run):
+        started.append(run)
+        run.close()
+
+    monkeypatch.setattr(video_service, "spawn_background", collect)
+    return started
+
+
+def test_generate_video_returns_the_pending_video_at_once(web, db, brand, no_background):
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "youtube_short", "length_seconds": 4},
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    assert set(body) == GENERATION_FIELDS
+    assert (body["kind"], body["status"], body["length_seconds"], body["cost_estimate_usd"]) == (
+        "video", "pending", 4, 0.28,
+    )
+    assert (body["width"], body["height"], body["video_url"]) == (720, 1280, None)
+    assert len(no_background) == 1
+
+
+def test_generate_video_refuses_an_image_preset(web, db, brand, no_background):
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "instagram_post"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert db.rows("generations") == []
+
+
+def test_generate_video_without_a_gemini_key_says_what_is_needed(web, db, brand, no_background):
+    db.tables["provider_keys"] = [k for k in db.tables["provider_keys"] if k["provider"] != "gemini"]
+
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "youtube_short"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "NO_ACTIVE_KEY"
+
+
+def test_check_again_clears_the_flag_on_the_gemini_key(web, db, brand):
+    key = next(k for k in db.tables["provider_keys"] if k["provider"] == "gemini")
+    key["no_video_access_at"] = "2026-12-29T10:00:00+00:00"
+
+    response = web.post(f"/brands/{brand['id']}/video-access/check-again")
+
+    assert response.status_code == 204
+    assert key["no_video_access_at"] is None

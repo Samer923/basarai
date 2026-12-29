@@ -10,27 +10,84 @@ import { PromptInput } from '@/components/generation/prompt-input'
 import { ProviderSelector } from '@/components/generation/provider-selector'
 import { CanvasStage } from '@/components/generation/canvas-stage'
 import { ErrorMessage } from '@/components/generation/error-message'
+import { VideoForm } from '@/components/generation/video-form'
 import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { downloadImageFile } from '@/lib/download'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import type { LogoMode, PlatformPreset, Provider } from '@/types'
+import type { ImagePreset, LogoMode, Provider } from '@/types'
+
+export type GenerateMode = 'image' | 'video'
 
 interface GeneratorFormProps {
   brandId: string
   brandName: string
   brandHasLogo: boolean
+  initialMode?: GenerateMode
+  initialStartImageId?: string | null
 }
 
-export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFormProps) {
+/** The Generate page: an image form or a video form, switched by the Image | Video toggle. */
+export function GeneratorForm({
+  brandId, brandName, brandHasLogo, initialMode = 'image', initialStartImageId,
+}: GeneratorFormProps) {
+  const [mode, setMode] = useState<GenerateMode>(initialMode)
+  const keys = useActiveKeys(brandId)
+  const toggle = (
+    <SegmentedControl
+      aria-label="Generate an image or a video"
+      value={mode}
+      onChange={setMode}
+      options={[
+        { value: 'image', label: 'Image' },
+        { value: 'video', label: 'Video' },
+      ]}
+    />
+  )
+
+  if (mode === 'video') {
+    return (
+      <VideoForm
+        brandId={brandId}
+        brandName={brandName}
+        brandHasLogo={brandHasLogo}
+        activeKeys={keys.activeKeys}
+        keysLoading={keys.loading}
+        refetchKeys={keys.refetch}
+        initialStartImageId={initialStartImageId}
+        modeToggle={toggle}
+      />
+    )
+  }
+  return (
+    <ImageForm
+      brandId={brandId}
+      brandName={brandName}
+      brandHasLogo={brandHasLogo}
+      keys={keys}
+      modeToggle={toggle}
+    />
+  )
+}
+
+interface ImageFormProps {
+  brandId: string
+  brandName: string
+  brandHasLogo: boolean
+  keys: ReturnType<typeof useActiveKeys>
+  modeToggle: React.ReactNode
+}
+
+function ImageForm({ brandId, brandName, brandHasLogo, keys, modeToggle }: ImageFormProps) {
   const [prompt, setPrompt] = useState('')
   const [provider, setProvider] = useState<Provider>('openai')
-  const [preset, setPreset] = useState<PlatformPreset>('instagram_post')
+  const [preset, setPreset] = useState<ImagePreset>('instagram_post')
   const [logoMode, setLogoMode] = useState<LogoMode>('none')
   const [providerInitialized, setProviderInitialized] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
-  const { activeKeys, loading: keysLoading } = useActiveKeys(brandId)
+  const { activeKeys, loading: keysLoading } = keys
   const { state, generate, reset } = useGenerate(brandId)
 
   useEffect(() => {
@@ -66,7 +123,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
   const canvasStatus =
     state.status === 'submitting' ? 'generating' : state.status === 'success' ? 'done' : 'empty'
 
-  function handlePresetChange(next: PlatformPreset) {
+  function handlePresetChange(next: ImagePreset) {
     if (state.status === 'success') reset()
     setPreset(next)
   }
@@ -107,11 +164,14 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
         onSubmit={handleSubmit}
         className="flex flex-col gap-[13px] xl:max-h-[calc(100dvh-3rem)]"
       >
-        <div className="shrink-0">
-          <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">Generate</h1>
-          <p className="mt-1 text-[14px] text-muted-foreground">
-            Describe the image. Basar paints it in {brandName}&apos;s voice.
-          </p>
+        <div className="shrink-0 space-y-3">
+          <div>
+            <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">Generate</h1>
+            <p className="mt-1 text-[14px] text-muted-foreground">
+              Describe the image. Basar paints it in {brandName}&apos;s voice.
+            </p>
+          </div>
+          {modeToggle}
         </div>
         <div className="shrink-0">
           <PromptInput value={prompt} onChange={setPrompt} disabled={submitting} />

@@ -9,12 +9,14 @@ interface HistoryDownloadButtonProps {
   imageUrl: string | null
   downloadFilename: string | null
   disabled?: boolean
+  label?: string
 }
 
 export function HistoryDownloadButton({
   imageUrl,
   downloadFilename,
   disabled: forceDisabled = false,
+  label = 'Download',
 }: HistoryDownloadButtonProps) {
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,7 +43,7 @@ export function HistoryDownloadButton({
         disabled={disabled || downloading}
       >
         <Download className="h-4 w-4" />
-        {downloading ? 'Downloading…' : 'Download'}
+        {downloading ? 'Downloading…' : label}
       </Button>
       {error && <p className="text-[12px] text-destructive">{error}</p>}
     </div>

@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -7,14 +8,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
+from app.core.supabase import get_service_client
 from app.mcp.server import mcp_app, mount_mcp
 from app.routers import admin, brands, generations, health, keys, kit, me
 from app.routers.service_errors import service_error_handler
 from app.services.errors import ServiceError
+from app.services.videos import resume_video_generations
+
+logger = logging.getLogger(__name__)
+
+
+def _resume_videos() -> None:
+    """Pick up the videos Google was making when Basar last stopped."""
+    try:
+        resume_video_generations(get_service_client())
+    except Exception as e:  # noqa: BLE001 - startup goes on; reading a video ends a lost one
+        logger.error("video resume failed error_type=%s", type(e).__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if settings.RESUME_VIDEOS_ON_STARTUP:
+        _resume_videos()
     async with mcp_app.running():
         yield
 
@@ -41,6 +56,7 @@ app.include_router(brands.router)
 app.include_router(keys.router)
 app.include_router(kit.router)
 app.include_router(generations.router)
+app.include_router(generations.options_router)
 app.add_exception_handler(ServiceError, service_error_handler)
 mount_mcp(app)
 

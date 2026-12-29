@@ -9,6 +9,8 @@ interface UseGenerationDetailResult {
   loading: boolean
   error: string | null
   notFound: boolean
+  /** Fetch it again without showing the loading state, e.g. while a video is being made. */
+  refresh: () => Promise<void>
 }
 
 export function useGenerationDetail(brandId: string, generationId: string): UseGenerationDetailResult {
@@ -49,5 +51,14 @@ export function useGenerationDetail(brandId: string, generationId: string): UseG
     fetchDetail()
   }, [fetchDetail])
 
-  return { detail, loading, error, notFound }
+  const refresh = useCallback(async () => {
+    try {
+      const data = await apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${generationId}`)
+      setDetail(data)
+    } catch {
+      // The next refresh tries again; the page keeps what it has.
+    }
+  }, [brandId, generationId])
+
+  return { detail, loading, error, notFound, refresh }
 }

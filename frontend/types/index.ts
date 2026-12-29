@@ -59,6 +59,8 @@ export interface ProviderKey {
   is_valid: boolean | null
   last_validated_at: string | null
   last_validation_error: string | null
+  /** When Basar learnt this Gemini key can't make videos; null when it can or is untried. */
+  no_video_access_at: string | null
   created_at: string
 }
 
@@ -105,7 +107,9 @@ export type Provider = 'openai' | 'gemini'
 export type LogoMode = 'none' | 'prompt' | 'watermark' | 'both'
 export type GenerationStatus = 'pending' | 'processing' | 'succeeded' | 'failed'
 
-export type PlatformPreset =
+export type GenerationKind = 'image' | 'video'
+
+export type ImagePreset =
   | 'instagram_post'
   | 'instagram_story'
   | 'instagram_reel_cover'
@@ -120,11 +124,32 @@ export type PlatformPreset =
   | 'youtube_thumbnail'
   | 'youtube_banner'
 
+export type VideoPreset =
+  | 'instagram_reel'
+  | 'instagram_story_video'
+  | 'tiktok_video'
+  | 'youtube_short'
+  | 'facebook_story_video'
+  | 'youtube_video'
+  | 'facebook_video'
+  | 'linkedin_video'
+  | 'x_video'
+
+export type PlatformPreset = ImagePreset | VideoPreset
+
 export interface GenerateRequest {
   prompt: string
   provider: Provider
-  platform_preset: PlatformPreset
+  platform_preset: ImagePreset
   logo_mode: LogoMode
+}
+
+export interface VideoRequest {
+  prompt: string
+  platform_preset: VideoPreset
+  length_seconds: 4 | 8 | 12
+  logo_mode: LogoMode
+  start_image_generation_id?: string | null
 }
 
 export interface GenerationResponse {
@@ -132,12 +157,19 @@ export interface GenerationResponse {
   prompt: string
   provider: Provider
   model: string
+  kind: GenerationKind
   platform_preset: PlatformPreset
   width: number
   height: number
   logo_mode: LogoMode
   status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  poster_url: string | null
+  length_seconds: number | null
+  start_image_generation_id: string | null
+  cost_estimate_usd: number | null
+  warnings: string[]
   download_filename: string | null
   error_code: string | null
   error_message: string | null
@@ -152,21 +184,35 @@ export interface GenerationHistoryItem {
   prompt_excerpt: string
   provider: Provider
   model: string
+  kind: GenerationKind
   platform_preset: PlatformPreset
   width: number
   height: number
   logo_mode: LogoMode
-  status: GenerationHistoryStatus
+  status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  poster_url: string | null
+  length_seconds: number | null
+  start_image_generation_id: string | null
+  cost_estimate_usd: number | null
+  warnings: string[]
   error_message: string | null
   created_at: string
   completed_at: string | null
+}
+
+export interface GenerationKindCounts {
+  image: number
+  video: number
+  everything: number
 }
 
 export interface GenerationHistoryPage {
   items: GenerationHistoryItem[]
   next_cursor: string | null
   page_size: 24
+  counts: GenerationKindCounts
 }
 
 export interface GenerationDetail extends GenerationResponse {
@@ -195,6 +241,13 @@ export interface AdminStats {
   generations_last_30d: number
   brand_kits_complete: number
   active_provider_keys: number
+  generations_by_kind: { image: number; video: number }
+  /** An estimate: succeeded videos by length times the Cost Estimate price table. */
+  video_spend_last_30d_usd: number
+  failures_last_30d: { error_code: string; image: number; video: number }[]
+  video_seconds_p50: number | null
+  video_seconds_p90: number | null
+  gemini_keys_without_video_access: number
 }
 
 export interface AdminBrandListItem {
@@ -205,6 +258,7 @@ export interface AdminBrandListItem {
   kit_status: string
   generation_count: number
   has_active_key: boolean
+  video_count: number
   created_at: string
 }
 

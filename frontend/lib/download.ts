@@ -1,6 +1,7 @@
-export async function downloadImageFile(imageUrl: string, filename: string): Promise<void> {
-  const response = await fetch(imageUrl)
-  if (!response.ok) throw new Error('Failed to fetch image')
+/** Save a stored image or video under its download filename. */
+export async function downloadFile(fileUrl: string, filename: string): Promise<void> {
+  const response = await fetch(fileUrl)
+  if (!response.ok) throw new Error('Download failed. Please try again.')
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -13,3 +14,5 @@ export async function downloadImageFile(imageUrl: string, filename: string): Pro
   // on Firefox/Safari before the browser has read the blob.
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
+
+export const downloadImageFile = downloadFile

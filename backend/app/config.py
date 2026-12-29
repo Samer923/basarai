@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     MCP_RESOURCE_URL: str = "http://localhost:3000/mcp"
     MCP_VERIFY_AUDIENCE: bool = True
     STORAGE_BUCKET: str = "brand-assets"
+    # Videos and their first frames: bigger files and other types than brand-assets allows.
+    VIDEO_STORAGE_BUCKET: str = "brand-videos"
+    GOOGLE_API_URL: str = "https://generativelanguage.googleapis.com"
+    # Follow the videos Google was making when the app last stopped; the tests turn it off.
+    RESUME_VIDEOS_ON_STARTUP: bool = True
     ADMIN_EMAILS: str = ""
     HOST: str = "127.0.0.1"
     PORT: int = 8000

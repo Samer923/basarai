@@ -52,16 +52,22 @@ async function loadBrand(brandId: string): Promise<Brand> {
 
 export default async function BrandGeneratorPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ brandId: string }>
+  searchParams: Promise<{ mode?: string; start?: string }>
 }) {
   const { brandId } = await params
+  const { mode, start } = await searchParams
   const brand = await loadBrand(brandId)
   return (
     <GeneratorForm
+      key={`${mode ?? 'image'}:${start ?? ''}`}
       brandId={brandId}
       brandName={brand.name}
       brandHasLogo={Boolean(brand.logo_url)}
+      initialMode={mode === 'video' ? 'video' : 'image'}
+      initialStartImageId={mode === 'video' ? start ?? null : null}
     />
   )
 }

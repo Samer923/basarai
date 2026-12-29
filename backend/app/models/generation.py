@@ -1,8 +1,9 @@
 from datetime import datetime
 from enum import Enum
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 
 class ProviderEnum(str, Enum):
@@ -31,7 +32,16 @@ class GenerationSourceEnum(str, Enum):
     agent = "agent"
 
 
-class PlatformPresetEnum(str, Enum):
+class GenerationKindEnum(str, Enum):
+    """What a Generation makes."""
+
+    image = "image"
+    video = "video"
+
+
+class ImagePresetEnum(str, Enum):
+    """The Platform Presets an image Generation can use."""
+
     instagram_post = "instagram_post"
     instagram_story = "instagram_story"
     instagram_reel_cover = "instagram_reel_cover"
@@ -47,21 +57,82 @@ class PlatformPresetEnum(str, Enum):
     youtube_banner = "youtube_banner"
 
 
+class VideoPresetEnum(str, Enum):
+    """The Platform Presets a video Generation can use.
+
+    The two Stories end in ``_video`` because the image Stories have the plain ids.
+    """
+
+    instagram_reel = "instagram_reel"
+    instagram_story_video = "instagram_story_video"
+    tiktok_video = "tiktok_video"
+    youtube_short = "youtube_short"
+    facebook_story_video = "facebook_story_video"
+    youtube_video = "youtube_video"
+    facebook_video = "facebook_video"
+    linkedin_video = "linkedin_video"
+    x_video = "x_video"
+
+
+PlatformPresetEnum = ImagePresetEnum | VideoPresetEnum
+
+
+class PlatformPresetOption(BaseModel):
+    id: PlatformPresetEnum
+    name: str
+    width: int
+    height: int
+    kind: GenerationKindEnum
+
+
+class VideoLengthOption(BaseModel):
+    seconds: int
+    cost_estimate_usd: float = Field(
+        description="What a video this long should add to the User's own Gemini bill, in US dollars."
+    )
+
+
+class GenerationOptions(BaseModel):
+    """What a Generation can be made with; the same for every Brand."""
+
+    presets: list[PlatformPresetOption]
+    video_lengths: list[VideoLengthOption]
+
+
+def _clean_prompt(v: str) -> str:
+    v = v.strip()
+    if len(v) < 3:
+        raise ValueError("Prompt must be at least 3 characters after trimming")
+    if len(v) > 4000:
+        raise ValueError("Prompt must be at most 4000 characters after trimming")
+    return v
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=3, max_length=4000)
     provider: ProviderEnum
-    platform_preset: PlatformPresetEnum
+    platform_preset: ImagePresetEnum
     logo_mode: LogoModeEnum = LogoModeEnum.none
 
     @field_validator("prompt")
     @classmethod
     def strip_prompt(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 3:
-            raise ValueError("Prompt must be at least 3 characters after trimming")
-        if len(v) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters after trimming")
-        return v
+        return _clean_prompt(v)
+
+
+class VideoRequest(BaseModel):
+    """What a User or Agent asks for when starting a video Generation."""
+
+    prompt: str = Field(..., min_length=3, max_length=4000)
+    platform_preset: VideoPresetEnum
+    length_seconds: Literal[4, 8, 12] = 8
+    logo_mode: LogoModeEnum = LogoModeEnum.none
+    start_image_generation_id: UUID | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def strip_prompt(cls, v: str) -> str:
+        return _clean_prompt(v)
 
 
 class GenerationResponse(BaseModel):
@@ -69,12 +140,19 @@ class GenerationResponse(BaseModel):
     prompt: str
     provider: ProviderEnum
     model: str
+    kind: GenerationKindEnum
     platform_preset: PlatformPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
     status: GenerationStatusEnum
     image_url: str | None
+    video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
+    cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -92,21 +170,41 @@ class GenerationHistoryItem(BaseModel):
     prompt_excerpt: str
     provider: ProviderEnum
     model: str
+    kind: GenerationKindEnum
     platform_preset: PlatformPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     image_url: str | None
+    video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
+    cost_estimate_usd: float | None
+    warnings: list[str]
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class GenerationKindCounts(BaseModel):
+    """How many Generations of each kind History holds, under the other filters."""
+
+    image: int
+    video: int
+
+    @computed_field
+    @property
+    def everything(self) -> int:
+        return self.image + self.video
 
 
 class GenerationHistoryPage(BaseModel):
     items: list[GenerationHistoryItem]
     next_cursor: str | None
     page_size: Literal[24]
+    counts: GenerationKindCounts
 
 
 class GenerationDetailResponse(BaseModel):
@@ -114,13 +212,20 @@ class GenerationDetailResponse(BaseModel):
     prompt: str
     provider: ProviderEnum
     model: str
+    kind: GenerationKindEnum
     platform_preset: PlatformPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     provider_request_id: str | None
     image_url: str | None
+    video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
+    cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -137,11 +242,18 @@ class AgentGeneration(BaseModel):
     prompt: str
     provider: ProviderEnum
     model: str
+    kind: GenerationKindEnum
     platform_preset: PlatformPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
     image_url: str | None
+    video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
+    cost_estimate_usd: float | None
+    warnings: list[str]
     error_code: str | None
     error_message: str | None
     created_at: datetime

@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest } from '@/lib/api'
-import type { GenerationHistoryItem, GenerationHistoryPage } from '@/types'
+import type { GenerationHistoryItem, GenerationHistoryPage, GenerationKindCounts } from '@/types'
 
 interface UseGenerationHistoryResult {
   items: GenerationHistoryItem[]
+  /** How many images and videos match the other filters, from the first page. */
+  counts: GenerationKindCounts | null
   loading: boolean
   loadingMore: boolean
   error: string | null
@@ -21,7 +23,9 @@ export function useGenerationHistory(
   provider?: string,
   status?: string,
   initialCursor?: string,
+  kind?: string,
 ): UseGenerationHistoryResult {
+  const [counts, setCounts] = useState<GenerationKindCounts | null>(null)
   const [items, setItems] = useState<GenerationHistoryItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -35,13 +39,14 @@ export function useGenerationHistory(
       const params = new URLSearchParams()
       if (provider) params.set('provider', provider)
       if (status) params.set('status', status)
+      if (kind) params.set('kind', kind)
       if (cursor) params.set('cursor', cursor)
 
       const qs = params.toString()
       const endpoint = `/brands/${brandId}/generations${qs ? `?${qs}` : ''}`
       return apiRequest<GenerationHistoryPage>(endpoint)
     },
-    [brandId, provider, status],
+    [brandId, provider, status, kind],
   )
 
   const fetchPage = useCallback(
@@ -59,6 +64,7 @@ export function useGenerationHistory(
 
         if (fetchIdRef.current !== fetchId) return false
 
+        setCounts(page.counts)
         setItems((prev) => (append ? [...prev, ...page.items] : page.items))
         setNextCursor(page.next_cursor)
         if (append && cursor) setActiveCursor(cursor)
@@ -85,6 +91,7 @@ export function useGenerationHistory(
       try {
         const firstPage = await requestPage(null)
         if (fetchIdRef.current !== fetchId) return
+        setCounts(firstPage.counts)
 
         let loadedItems = firstPage.items
         let next = firstPage.next_cursor
@@ -161,6 +168,7 @@ export function useGenerationHistory(
 
   return {
     items,
+    counts,
     loading,
     loadingMore,
     error,

@@ -6,7 +6,7 @@ enforces the case-insensitive unique name per owner the way the real
 """
 
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -31,10 +31,13 @@ class _Query:
         self._on_conflict: str | None = None
         self._negate_next = False
         self._ignore_duplicates = False
+        self._count = None
+        self._head = False
 
     # -- actions -----------------------------------------------------------
-    def select(self, _columns="*"):
+    def select(self, _columns="*", count=None, head=False):
         self._action = "select"
+        self._count, self._head = count, head
         return self
 
     def insert(self, payload):
@@ -111,6 +114,8 @@ class _Query:
         rows = self._client.tables.setdefault(self._table, [])
         if self._action == "select":
             data = [deepcopy(row) for row in self._matching()]
+            if self._count == "exact":
+                return SimpleNamespace(data=[] if self._head else data, count=len(data))
             for key, desc in reversed(self._orders):
                 data.sort(key=lambda row: _sortable(row.get(key)), reverse=desc)
             if self._limit is not None:
@@ -234,30 +239,43 @@ class _Rpc:
             return SimpleNamespace(data=self._client.vault_secrets.get(self._params["secret_id"]))
         if self._name == "insert_capped_agent_generation":
             return SimpleNamespace(data=self._insert_capped_agent_generation())
+        if self._name == "insert_capped_video_generation":
+            return SimpleNamespace(data=self._insert_capped_video_generation())
         return SimpleNamespace(data=None)
 
-    def _insert_capped_agent_generation(self) -> list[dict]:
-        """Mirrors supabase/migrations/00019: count the owner's running Agent rows, then insert.
+    def _running_count(self, owner_brand_id: str, image_stale_before: datetime,
+                       video_stale_before: datetime) -> int:
+        """Mirrors count_running_generations in supabase/migrations/00022; change them together.
 
-        The SQL function in 00019 is the source of truth; change this copy with it.
+        Counted: an Agent's running image created since ``image_stale_before``, and any
+        running video sent (or, unsent, created) since ``video_stale_before``.
+        """
+        brands = self._client.tables.get("brands", [])
+        brand = next((b for b in brands if b["id"] == owner_brand_id), None)
+        if brand is None:
+            raise APIError({"message": f"brand {owner_brand_id} not found", "code": "P0002"})
+        owned = {b["id"] for b in brands if b["owner_user_id"] == brand["owner_user_id"]}
+
+        def counts(g: dict) -> bool:
+            if g["brand_id"] not in owned or g["status"] not in ("pending", "processing"):
+                return False
+            if g.get("kind", "image") == "video":
+                return _sortable(g.get("sent_at") or g["created_at"]) >= video_stale_before
+            return g.get("source", "web") == "agent" and _sortable(g["created_at"]) >= image_stale_before
+
+        return sum(1 for g in self._client.tables.get("generations", []) if counts(g))
+
+    def _insert_capped_agent_generation(self) -> list[dict]:
+        """Mirrors supabase/migrations/00019 and 00022: count the owner's running rows, then insert.
 
         The fake runs one call at a time, so it needs no stand-in for the advisory lock.
         """
         p = self._params
-        brands = self._client.tables.get("brands", [])
-        brand = next((b for b in brands if b["id"] == p["p_brand_id"]), None)
-        if brand is None:
-            raise APIError({"message": f"brand {p['p_brand_id']} not found", "code": "P0002"})
-        owned = {b["id"] for b in brands if b["owner_user_id"] == brand["owner_user_id"]}
-        stale_before = datetime.fromisoformat(p["p_stale_before"])
-        running = [
-            g for g in self._client.tables.get("generations", [])
-            if g["brand_id"] in owned
-            and g.get("source", "web") == "agent"
-            and g["status"] in ("pending", "processing")
-            and _sortable(g["created_at"]) >= stale_before
-        ]
-        if len(running) >= p["p_limit"]:
+        video_stale_before = datetime.now(UTC) - timedelta(minutes=10)
+        running = self._running_count(
+            p["p_brand_id"], datetime.fromisoformat(p["p_stale_before"]), video_stale_before
+        )
+        if running >= p["p_limit"]:
             return []
         columns = (
             "id", "brand_id", "prompt", "provider", "model", "platform_preset",
@@ -265,6 +283,25 @@ class _Rpc:
         )
         row = {c: p[f"p_{c}"] for c in columns}
         return [deepcopy(self._client._insert("generations", {**row, "status": "pending", "source": "agent"}))]
+
+    def _insert_capped_video_generation(self) -> list[dict]:
+        """Mirrors insert_capped_video_generation in supabase/migrations/00022."""
+        p = self._params
+        running = self._running_count(
+            p["p_brand_id"],
+            datetime.fromisoformat(p["p_image_stale_before"]),
+            datetime.fromisoformat(p["p_video_stale_before"]),
+        )
+        if running >= p["p_limit"]:
+            return []
+        columns = (
+            "id", "brand_id", "prompt", "model", "platform_preset", "width", "height",
+            "logo_mode", "source", "length_seconds", "cost_estimate_usd",
+            "start_image_generation_id", "warnings",
+        )
+        row = {c: p[f"p_{c}"] for c in columns}
+        row.update(kind="video", provider="gemini", status="pending")
+        return [deepcopy(self._client._insert("generations", row))]
 
 
 class FakeSupabaseClient:
@@ -300,6 +337,8 @@ class FakeSupabaseClient:
         row = {"id": str(uuid4()), "created_at": now, "updated_at": now, **payload}
         if table == "profiles":
             row.setdefault("user_id", str(uuid4()))
+        if table == "generations":
+            row.setdefault("kind", "image")  # the column default in migration 00020
         self._check_constraints(table, row)
         self.tables.setdefault(table, []).append(row)
         return row
