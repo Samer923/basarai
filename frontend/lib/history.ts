@@ -13,6 +13,19 @@ export function tileWidth(size: { width: number; height: number }, rowHeight: nu
   return Math.round((rowHeight * size.width) / size.height)
 }
 
+/**
+ * A tile's box: one row high in its own shape. On a small screen the tile goes full width
+ * and drops the fixed height, so the aspect ratio sets its height and the shape survives.
+ */
+export function tileStyle(size: { width: number; height: number }, rowHeight: number) {
+  return {
+    width: tileWidth(size, rowHeight),
+    height: rowHeight,
+    maxWidth: '100%',
+    aspectRatio: `${size.width} / ${size.height}`,
+  }
+}
+
 type Tile = Pick<
   GenerationHistoryItem,
   'kind' | 'platform_preset' | 'status' | 'length_seconds' | 'cost_estimate_usd'

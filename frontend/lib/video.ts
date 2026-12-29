@@ -1,5 +1,11 @@
 import { aspectRatioLabel } from './presets'
-import type { GenerationStatus, ProviderKey, VideoPreset } from '../types'
+import type {
+  GenerationHistoryItem,
+  GenerationKind,
+  GenerationStatus,
+  ProviderKey,
+  VideoPreset,
+} from '../types'
 
 /** Google's price for a Gemini Omni video, per second, as the backend's presets.py has it. */
 const PRICE_PER_SECOND_USD = 0.0695
@@ -53,6 +59,28 @@ export function startImageCropWarning(image: Size, video: Size): string | null {
   return `This image isn't ${shape}, so ${lost} will be cut.`
 }
 
+/** An image a video can start from, as the Start Image strip shows it. */
+export type StartImageChoice = Pick<
+  GenerationHistoryItem,
+  'id' | 'kind' | 'status' | 'image_url' | 'width' | 'height' | 'prompt_excerpt'
+>
+
+/**
+ * The Start Image strip's images: the loaded pages, plus a preselected image that is not
+ * among them (an older one chosen with "Make a video from this"), first so it shows as chosen.
+ */
+export function startImageChoices(
+  loaded: StartImageChoice[],
+  preselected: StartImageChoice | null,
+): StartImageChoice[] {
+  const usable = (image: StartImageChoice) => image.kind === 'image' && image.status === 'succeeded' && Boolean(image.image_url)
+  const choices = loaded.filter(usable)
+  if (!preselected || !usable(preselected) || choices.some((image) => image.id === preselected.id)) {
+    return choices
+  }
+  return [preselected, ...choices]
+}
+
 export function isRunning(status: GenerationStatus): boolean {
   return status === 'pending' || status === 'processing'
 }
@@ -88,8 +116,75 @@ export function videoAccess(
   return gemini.no_video_access_at ? 'no_access' : 'ok'
 }
 
+/** What a video's page knows about its Start Image once looking it up has finished. */
+export type StartImageLookup = 'exists' | 'deleted' | 'unchecked'
+
+/**
+ * A failed Start Image lookup means deleted only when no such Generation exists. Any other
+ * error (offline, server down) leaves it unchecked, and the page links the image anyway.
+ */
+export function startImageLookupFailed(code: string): Exclude<StartImageLookup, 'exists'> {
+  return code === 'GENERATION_NOT_FOUND' ? 'deleted' : 'unchecked'
+}
+
 /** The Start Image line of a video's page, or null when the image exists and is linked instead. */
 export function startImageLine(startImageId: string | null, startImageExists: boolean): string | null {
   if (!startImageId) return 'None, made from the prompt alone'
   return startImageExists ? null : 'Made from an image that has since been deleted'
+}
+
+/** Whether a failure links to AI Studio: only where the fix is a Gemini key's video billing or limit. */
+export function showsAiStudioLink(code: string, kind: GenerationKind): boolean {
+  if (code === 'VIDEO_NOT_AVAILABLE') return true
+  return code === 'RATE_LIMITED' && kind === 'video'
+}
+
+interface VideoPoll<T> {
+  fetchVideo: () => Promise<T>
+  /** Whether an error means the video no longer exists, so asking again is pointless. */
+  isGone: (err: unknown) => boolean
+  onRunning: (video: T) => void
+  onDone: (video: T) => void
+  onGone: (err: unknown) => void
+}
+
+/**
+ * Asks about a running video every VIDEO_POLL_MS until Google has finished it, failed it or
+ * it is gone. A dropped connection isn't the end of the video, so other errors ask again.
+ * Returns a stop function; nothing is reported after it is called.
+ */
+export function pollVideo<T extends { status: GenerationStatus }>({
+  fetchVideo,
+  isGone,
+  onRunning,
+  onDone,
+  onGone,
+}: VideoPoll<T>): () => void {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  function next() {
+    timer = setTimeout(async () => {
+      try {
+        const video = await fetchVideo()
+        if (stopped) return
+        if (isRunning(video.status)) {
+          onRunning(video)
+          next()
+        } else {
+          onDone(video)
+        }
+      } catch (err) {
+        if (stopped) return
+        if (isGone(err)) onGone(err)
+        else next()
+      }
+    }, VIDEO_POLL_MS)
+  }
+
+  next()
+  return () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+  }
 }

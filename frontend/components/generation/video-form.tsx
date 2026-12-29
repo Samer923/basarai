@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Clapperboard, Download, Loader2 } from 'lucide-react'
 import { useVideoGeneration } from '@/hooks/use-video-generation'
@@ -24,11 +24,13 @@ import {
   VIDEO_PRESET_ROWS,
   costLabel,
   makeVideoLabel,
+  startImageChoices,
   startImageCropWarning,
   videoMetaLine,
+  type StartImageChoice,
   type VideoLength,
 } from '@/lib/video'
-import type { GenerationHistoryItem, GenerationHistoryPage, LogoMode, VideoPreset } from '@/types'
+import type { GenerationDetail, GenerationHistoryPage, LogoMode, VideoPreset } from '@/types'
 
 const AI_STUDIO_BILLING = 'https://aistudio.google.com/usage'
 
@@ -43,23 +45,75 @@ interface VideoFormProps {
   modeToggle: React.ReactNode
 }
 
-/** The Brand's succeeded images, newest first: what a video can start from. */
-function useStartImages(brandId: string) {
-  const [images, setImages] = useState<GenerationHistoryItem[]>([])
+/**
+ * The Brand's succeeded images, newest first: what a video can start from. Loads a page at a
+ * time, and fetches a preselected image on its own so an older one still shows as chosen.
+ */
+function useStartImages(brandId: string, preselectedId: string | null) {
+  const [loaded, setLoaded] = useState<StartImageChoice[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [preselected, setPreselected] = useState<StartImageChoice | null>(null)
+  const request = useRef(0)
+
+  const fetchPage = useCallback(
+    (cursor: string | null) => {
+      const params = new URLSearchParams({ kind: 'image', status: 'succeeded' })
+      if (cursor) params.set('cursor', cursor)
+      return apiRequest<GenerationHistoryPage>(`/brands/${brandId}/generations?${params}`)
+    },
+    [brandId],
+  )
+
   useEffect(() => {
-    let cancelled = false
-    apiRequest<GenerationHistoryPage>(`/brands/${brandId}/generations?kind=image&status=succeeded`)
+    const id = ++request.current
+    setLoaded([])
+    setNextCursor(null)
+    fetchPage(null)
       .then((page) => {
-        if (!cancelled) setImages(page.items.filter((item) => item.image_url))
+        if (request.current !== id) return
+        setLoaded(page.items)
+        setNextCursor(page.next_cursor)
       })
-      .catch(() => {
-        if (!cancelled) setImages([])
+      .catch(() => {})
+  }, [fetchPage])
+
+  useEffect(() => {
+    setPreselected(null)
+    if (!preselectedId) return
+    let cancelled = false
+    apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${preselectedId}`)
+      .then((detail) => {
+        if (!cancelled) setPreselected({ ...detail, prompt_excerpt: detail.prompt })
       })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [brandId])
-  return images
+  }, [brandId, preselectedId])
+
+  async function loadMore() {
+    if (!nextCursor || loadingMore) return
+    const id = request.current
+    setLoadingMore(true)
+    try {
+      const page = await fetchPage(nextCursor)
+      if (request.current !== id) return
+      setLoaded((prev) => [...prev, ...page.items])
+      setNextCursor(page.next_cursor)
+    } catch {
+      // Keep what is shown; the More button stays to try again.
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  return {
+    images: startImageChoices(loaded, preselected),
+    hasMore: nextCursor !== null,
+    loadingMore,
+    loadMore,
+  }
 }
 
 function VideoAccessNotice({
@@ -123,7 +177,7 @@ export function VideoForm({
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
   const { state, start, reset } = useVideoGeneration(brandId)
-  const startImages = useStartImages(brandId)
+  const { images: startImages, hasMore, loadingMore, loadMore } = useStartImages(brandId, initialStartImageId ?? null)
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const startImage = startImages.find((image) => image.id === startImageId) ?? null
@@ -257,6 +311,16 @@ export function VideoForm({
                   <img src={image.image_url ?? ''} alt="" className="h-full w-full object-cover" />
                 </button>
               ))}
+              {hasMore && (
+                <button
+                  type="button"
+                  disabled={disabled || loadingMore}
+                  onClick={loadMore}
+                  className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-md border border-dashed border-border bg-card text-[12px] font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {loadingMore ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Older images'}
+                </button>
+              )}
             </div>
             {cropWarning && <p className="text-[12px] text-muted-foreground">{cropWarning}</p>}
           </div>
@@ -298,13 +362,14 @@ export function VideoForm({
             )}
           </Button>
           {state.status === 'error' && (
-            <ErrorMessage code={state.code} message={state.message} brandId={brandId} />
+            <ErrorMessage code={state.code} message={state.message} brandId={brandId} kind="video" />
           )}
           {failed && (
             <ErrorMessage
               code={failed.error_code ?? 'UNKNOWN'}
               message={failed.error_message ?? 'This video failed. Try again.'}
               brandId={brandId}
+              kind="video"
             />
           )}
           {video && video.warnings.length > 0 && (

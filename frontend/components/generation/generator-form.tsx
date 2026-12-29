@@ -210,7 +210,7 @@ function ImageForm({ brandId, brandName, brandHasLogo, keys, modeToggle }: Image
             )}
           </Button>
           {state.status === 'error' && (
-            <ErrorMessage code={state.code} message={state.message} brandId={brandId} />
+            <ErrorMessage code={state.code} message={state.message} brandId={brandId} kind="image" />
           )}
         </div>
       </form>
