@@ -181,6 +181,17 @@ def test_start_generation_offers_and_accepts_image_presets_only(mcp, db, brand):
     assert db.rows("generations") == []
 
 
+def test_a_started_image_says_its_kind_and_has_no_video_fields(mcp, db, brand, provider):
+    started = _start(mcp, brand)["structuredContent"]
+
+    assert started["kind"] == "image"
+    assert started["status"] == "pending"
+    assert (started["image_url"], started["video_url"]) == (None, None)
+    assert (started["length_seconds"], started["cost_estimate_usd"]) == (None, None)
+    assert started["start_image_generation_id"] is None
+    assert started["warnings"] == []
+
+
 def test_another_users_brand_and_generation_are_not_found(mcp, db):
     theirs = db.seed("brands", owner_user_id="someone-else", name="Not Mine")
     their_generation = db.seed(

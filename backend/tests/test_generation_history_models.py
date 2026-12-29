@@ -19,6 +19,7 @@ def _make_item(**overrides):
         "logo_mode": "none",
         "status": "succeeded",
         "image_url": "https://example.com/image.png",
+        "error_code": None,
         "error_message": None,
         "kind": "image",
         "video_url": None,
