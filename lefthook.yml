@@ -1,0 +1,22 @@
+# Git hooks for this repo, managed by lefthook.
+#
+# Installed automatically: `npm install` in frontend/ runs the `prepare`
+# script, which runs `lefthook install`. See frontend/package.json.
+#
+# The hook deliberately runs the same `make check` that a human or CI runs,
+# rather than its own copy of the commands -- one definition, no drift.
+# The whole suite takes about 2 seconds, so there is no per-file filtering.
+
+pre-commit:
+  parallel: false
+  # Don't block merges and rebases: those replay existing commits, and a
+  # conflicted tree mid-merge would fail checks for reasons the committer
+  # cannot fix at that moment.
+  skip:
+    - merge
+    - rebase
+  jobs:
+    - name: static checks
+      run: make check
+
+# Escape hatch: LEFTHOOK=0 git commit ...   skips every hook.
