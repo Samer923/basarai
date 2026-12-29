@@ -6,12 +6,13 @@ import json
 import httpx
 import pytest
 
-from app.services.error_mapping import VIDEO_ERROR_MESSAGES
+from app.services.error_mapping import video_error_message
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import (
     GeminiOmni,
     InlineImage,
     InputRefusedError,
+    video_error,
 )
 
 BLOCKED = {"error": {"code": "content_blocked", "message": (
@@ -101,7 +102,7 @@ async def test_each_refusal_of_a_create_maps_to_its_code_and_video_message(statu
         await _create(omni)
 
     assert exc.value.code == code
-    assert exc.value.user_message == VIDEO_ERROR_MESSAGES[code]
+    assert exc.value.user_message == video_error_message(code)
     assert "sk-test" not in exc.value.user_message
 
 
@@ -122,6 +123,11 @@ async def test_a_bad_request_is_an_input_refusal_so_the_logo_can_be_dropped():
         ({"id": "v1", "status": "in_progress"}, "in_progress", None),
         ({"id": "v1", "status": "completed"}, "completed", None),
         ({"id": "v1", "status": "failed", "errors": [{"code": "RESOURCE_EXHAUSTED", "message": "spend"}]},
+         "failed", "RATE_LIMITED"),
+        # Spec #30: a failed interaction with RESOURCE_EXHAUSTED is RATE_LIMITED, whatever it says;
+        # only a refused create (HTTP 429) with "limit: 0" means the key has no video access.
+        ({"id": "v1", "status": "failed",
+          "errors": [{"code": "RESOURCE_EXHAUSTED", "message": "Quota exceeded, limit: 0"}]},
          "failed", "RATE_LIMITED"),
         ({"id": "v1", "status": "failed", "errors": [{"code": "safety", "message": "x"}]},
          "failed", "CONTENT_POLICY"),
@@ -164,3 +170,9 @@ async def test_cancel_posts_to_the_interactions_cancel_url():
 
     assert seen["method"] == "POST"
     assert seen["url"].endswith("/v1beta/interactions/v1/cancel")
+
+
+def test_a_video_failure_from_google_never_shows_an_unfilled_time_limit():
+    # The video wording names Basar's limits as placeholders; every path that makes a
+    # ProviderError out of a code must fill them in before the User reads it.
+    assert "{" not in video_error("TIMEOUT").user_message

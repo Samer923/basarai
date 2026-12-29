@@ -100,6 +100,7 @@ def test_list_generations_filters_by_outcome_and_provider(mcp, db, brand):
     items = result["structuredContent"]["items"]
     assert [item["id"] for item in items] == [wanted["id"]]
     assert items[0]["error_message"] == "Rate limit exceeded"
+    assert items[0]["error_code"] == "RATE_LIMIT"
 
 
 def test_list_generations_of_another_users_brand_is_not_found(mcp, db):

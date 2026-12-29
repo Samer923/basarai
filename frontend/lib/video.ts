@@ -1,5 +1,9 @@
-import { aspectRatioLabel } from './presets'
-import type { GenerationStatus, ProviderKey, VideoPreset } from '../types'
+import type {
+  GenerationKind,
+  GenerationStatus,
+  ProviderKey,
+  VideoPreset,
+} from '../types'
 
 /** Google's price for a Gemini Omni video, per second, as the backend's presets.py has it. */
 const PRICE_PER_SECOND_USD = 0.0695
@@ -38,21 +42,6 @@ export const VIDEO_PRESET_ROWS: { label: string; presets: VideoPreset[] }[] = [
   { label: 'Landscape 16:9', presets: ['youtube_video', 'facebook_video', 'linkedin_video', 'x_video'] },
 ]
 
-interface Size {
-  width: number
-  height: number
-}
-
-/** What a Start Image of another shape loses when Google center-crops it to the video's shape. */
-export function startImageCropWarning(image: Size, video: Size): string | null {
-  const imageRatio = image.width / image.height
-  const videoRatio = video.width / video.height
-  if (Math.abs(imageRatio - videoRatio) < 0.01) return null
-  const shape = aspectRatioLabel(video.width, video.height)
-  const lost = imageRatio > videoRatio ? 'its left and right edges' : 'its top and bottom'
-  return `This image isn't ${shape}, so ${lost} will be cut.`
-}
-
 export function isRunning(status: GenerationStatus): boolean {
   return status === 'pending' || status === 'processing'
 }
@@ -88,8 +77,8 @@ export function videoAccess(
   return gemini.no_video_access_at ? 'no_access' : 'ok'
 }
 
-/** The Start Image line of a video's page, or null when the image exists and is linked instead. */
-export function startImageLine(startImageId: string | null, startImageExists: boolean): string | null {
-  if (!startImageId) return 'None, made from the prompt alone'
-  return startImageExists ? null : 'Made from an image that has since been deleted'
+/** Whether a failure links to AI Studio: only where the fix is a Gemini key's video billing or limit. */
+export function showsAiStudioLink(code: string, kind: GenerationKind): boolean {
+  if (code === 'VIDEO_NOT_AVAILABLE') return true
+  return code === 'RATE_LIMITED' && kind === 'video'
 }

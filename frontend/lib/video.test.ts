@@ -7,8 +7,7 @@ import {
   elapsedLabel,
   isRunning,
   makeVideoLabel,
-  startImageCropWarning,
-  startImageLine,
+  showsAiStudioLink,
   videoAccess,
   videoMetaLine,
 } from './video'
@@ -39,27 +38,6 @@ describe('video presets', () => {
       ['Vertical 9:16', 5],
       ['Landscape 16:9', 4],
     ])
-  })
-})
-
-describe('a Start Image of another shape', () => {
-  const vertical = { width: 720, height: 1280 }
-  const landscape = { width: 1280, height: 720 }
-
-  it('needs no warning when it has the video shape', () => {
-    expect(startImageCropWarning({ width: 1080, height: 1920 }, vertical)).toBeNull()
-  })
-
-  it('warns a wider image loses its left and right edges', () => {
-    expect(startImageCropWarning({ width: 1080, height: 1080 }, vertical)).toBe(
-      "This image isn't 9:16, so its left and right edges will be cut.",
-    )
-  })
-
-  it('warns a taller image loses its top and bottom', () => {
-    expect(startImageCropWarning({ width: 1080, height: 1080 }, landscape)).toBe(
-      "This image isn't 16:9, so its top and bottom will be cut.",
-    )
   })
 })
 
@@ -107,16 +85,24 @@ describe('video access on the Brand Gemini key', () => {
   })
 })
 
-describe('the Start Image line on a video page', () => {
-  it('says a video was made from the prompt alone', () => {
-    expect(startImageLine(null, false)).toBe('None, made from the prompt alone')
+
+describe('the AI Studio link on a failure', () => {
+  it('goes with a Gemini key that has no video access', () => {
+    expect(showsAiStudioLink('VIDEO_NOT_AVAILABLE', 'video')).toBe(true)
   })
 
-  it('says when the Start Image has since been deleted', () => {
-    expect(startImageLine('img-1', false)).toBe('Made from an image that has since been deleted')
+  it("goes with a video stopped by Google's spending or usage limit", () => {
+    expect(showsAiStudioLink('RATE_LIMITED', 'video')).toBe(true)
   })
 
-  it('links the Start Image while it exists', () => {
-    expect(startImageLine('img-1', true)).toBeNull()
+  it('stays off an image that hit its provider limit, which AI Studio does not set', () => {
+    expect(showsAiStudioLink('RATE_LIMITED', 'image')).toBe(false)
+  })
+
+  it('stays off every other failure', () => {
+    expect(showsAiStudioLink('TIMEOUT', 'video')).toBe(false)
+    expect(showsAiStudioLink('CONTENT_POLICY', 'video')).toBe(false)
+    expect(showsAiStudioLink('INVALID_KEY', 'image')).toBe(false)
   })
 })
+

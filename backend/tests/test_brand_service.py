@@ -164,6 +164,24 @@ def test_delete_brand_removes_the_brand_its_images_logo_and_key_secrets(db):
     assert db.rpc_calls == [("delete_vault_secret", {"secret_id": "secret-1"})]
 
 
+def test_delete_brand_removes_its_video_clips_and_posters(db):
+    created = brands.create_brand(db, OWNER, "Coffee Co")
+    videos = db.storage.from_(settings.VIDEO_STORAGE_BUCKET)
+    for name in ("1.mp4", "1.jpg", "2.mp4"):
+        videos.upload(f"brands/{created.id}/generations/{name}", b"bytes")
+    db.seed("generations", brand_id=created.id, kind="video", image_path=None,
+            video_path=f"brands/{created.id}/generations/1.mp4", poster_path=f"brands/{created.id}/generations/1.jpg")
+    # A video whose poster was never made still has its clip removed.
+    db.seed("generations", brand_id=created.id, kind="video", image_path=None,
+            video_path=f"brands/{created.id}/generations/2.mp4", poster_path=None)
+    db.seed("generations", brand_id=created.id, kind="video", image_path=None,
+            video_path=None, poster_path=None)
+
+    brands.delete_brand(db, OWNER, created.id, confirm_name="Coffee Co")
+
+    assert db.storage_objects == {}
+
+
 def test_delete_another_users_brand_is_not_found_and_keeps_it(db):
     created = brands.create_brand(db, OWNER, "Coffee Co")
 

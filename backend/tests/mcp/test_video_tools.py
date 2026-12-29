@@ -3,20 +3,17 @@
 import base64
 import io
 import time
+from datetime import timedelta
 
 import pytest
 from PIL import Image
 
 from app.config import settings
 from app.core import vault
-from app.services import videos
-from tests.video_fakes import CLIP, FakeFfmpeg, FakeOmni, Script
-
-
-def _jpeg(size) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", size, "navy").save(out, format="JPEG")
-    return out.getvalue()
+from app.mcp.tools import generations as generations_tools
+from app.services import presets, videos
+from app.services.providers.base import ProviderError
+from tests.video_fakes import CLIP, FakeFfmpeg, FakeOmni, Script, jpeg_bytes, seed_image
 
 
 @pytest.fixture
@@ -25,7 +22,7 @@ def omni(db, monkeypatch):
     ffmpeg = FakeFfmpeg()
     monkeypatch.setattr(vault, "get_service_client", lambda: db)
     monkeypatch.setattr(videos, "omni", fake)
-    monkeypatch.setattr(videos, "first_frame_jpeg", lambda _mp4: _jpeg((720, 1280)))
+    monkeypatch.setattr(videos, "first_frame_jpeg", lambda _mp4: jpeg_bytes())
     monkeypatch.setattr(videos, "stamp_logo", ffmpeg.stamp_logo)
 
     async def no_wait(_seconds):
@@ -73,11 +70,29 @@ def test_generate_video_is_offered_and_says_what_a_video_costs_and_how_long_it_t
     assert tool["annotations"]["readOnlyHint"] is False
     assert tool["annotations"]["destructiveHint"] is False
     description = tool["description"]
-    assert "$0.56" in description and "Gemini bill" in description
-    assert "3 Generations" in description
+    assert "$0.28" in description and "$0.56" in description and "$0.83" in description
+    assert "Gemini bill" in description
+    assert "only the videos the User asked for" in description
+    assert "At most 3 Generations" in description
+    assert "after 10 minutes" in description
     assert "get_generation" in description
     presets = tool["inputSchema"]["$defs"]["VideoPresetEnum"]["enum"]
     assert "instagram_reel" in presets and "instagram_post" not in presets
+
+
+def test_generate_video_description_follows_the_cost_estimate_table_and_limits_in_code(
+    monkeypatch,
+):
+    monkeypatch.setattr(presets, "VIDEO_PRICE_PER_SECOND_USD", 0.1)
+    monkeypatch.setattr(videos, "RUNNING_LIMIT", 5)
+    monkeypatch.setattr(videos, "VIDEO_TIME_LIMIT", timedelta(minutes=7))
+
+    description = generations_tools.generate_video_description()
+
+    assert "$0.40 for 4 s, $0.80 for 8 s (the default) and $1.20 for 12 s" in description
+    assert "At most 5 Generations" in description
+    assert "after 7 minutes" in description
+    assert "$0.56" not in description
 
 
 def test_the_server_tells_agents_it_makes_videos_too(mcp):
@@ -109,6 +124,24 @@ def test_a_video_starts_pending_with_its_cost_then_comes_back_with_its_first_fra
     preview = Image.open(io.BytesIO(base64.b64decode(image["data"])))
     assert max(preview.size) <= 512
     assert db.storage_objects[(settings.VIDEO_STORAGE_BUCKET, f"brands/{brand['id']}/generations/{meta['id']}.mp4")] == CLIP
+
+
+def test_a_started_video_names_its_start_image_and_warns_of_the_crop(mcp, db, brand, omni):
+    image = seed_image(db, brand)
+
+    started = _start(mcp, brand, start_image_generation_id=image["id"])
+
+    assert started["isError"] is False
+    result = started["structuredContent"]
+    assert (result["kind"], result["status"], result["length_seconds"]) == ("video", "pending", 8)
+    assert result["start_image_generation_id"] == image["id"]
+    assert (result["image_url"], result["video_url"]) == (None, None)
+    assert result["warnings"] == [
+        "The start image is 1:1, so Google will center-crop it to 9:16."
+    ]
+    fetched = _fetch_until_finished(mcp, result["id"])["structuredContent"]
+    assert fetched["start_image_generation_id"] == image["id"]
+    assert fetched["warnings"] == result["warnings"]
 
 
 def test_a_running_video_says_to_fetch_again(mcp, db, brand, omni):
@@ -156,6 +189,7 @@ def test_a_fourth_generation_in_progress_is_refused(mcp, db, brand, omni):
     error = result["structuredContent"]["error"]
     assert error["code"] == "GENERATION_LIMIT_REACHED"
     assert "3 Generations" in error["message"] and "get_generation" in error["message"]
+    assert len(db.rows("generations")) == 3
 
 
 def test_list_generations_filters_by_kind_and_counts_each(mcp, db, brand, omni):
@@ -188,3 +222,92 @@ def test_deleting_a_running_video_asks_google_to_stop_it(mcp, db, brand, omni):
     assert omni.cancelled == ["interaction-1"]
     assert db.rows("generations") == []
     assert "stop" in mcp.list_tools()["delete_generation"]["description"].lower()
+
+
+def _failed_start_image(mcp, db, brand):
+    return brand, {"start_image_generation_id": seed_image(db, brand, status="failed")["id"]}
+
+
+def _a_video_as_start_image(mcp, db, brand):
+    video = seed_image(
+        db, brand, size=(720, 1280), kind="video", platform_preset="instagram_reel"
+    )
+    return brand, {"start_image_generation_id": video["id"]}
+
+
+def _another_brands_start_image(mcp, db, brand):
+    other = db.seed("brands", owner_user_id=mcp.user_id, name="Tea Co")
+    return brand, {"start_image_generation_id": seed_image(db, other)["id"]}
+
+
+def _a_key_flagged_without_video_access(mcp, db, brand):
+    [key] = db.tables["provider_keys"]
+    key["no_video_access_at"] = "2026-12-29T10:00:00+00:00"
+    return brand, {}
+
+
+def _a_watermark_without_a_logo(mcp, db, brand):
+    return brand, {"logo_mode": "watermark"}
+
+
+def _both_without_a_logo(mcp, db, brand):
+    return brand, {"logo_mode": "both"}
+
+
+def _another_users_brand(mcp, db, brand):
+    return db.seed("brands", owner_user_id="someone-else", name="Not Mine"), {}
+
+
+@pytest.mark.parametrize(
+    "setup, code, phrase",
+    [
+        (_failed_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_a_video_as_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_another_brands_start_image, "START_IMAGE_INVALID", "succeeded image Generation of this Brand"),
+        (_a_key_flagged_without_video_access, "VIDEO_NOT_AVAILABLE", "turn on billing"),
+        (_a_watermark_without_a_logo, "LOGO_REQUIRED", "upload one on the Settings page"),
+        (_both_without_a_logo, "LOGO_REQUIRED", "upload one on the Settings page"),
+        (_another_users_brand, "BRAND_NOT_FOUND", "not found"),
+    ],
+    ids=[
+        "a failed image", "a video", "another Brand's image", "a flagged key",
+        "watermark without a logo", "both without a logo", "another User's Brand",
+    ],
+)
+def test_what_the_service_refuses_reaches_the_agent_as_a_structured_error(
+    mcp, db, brand, omni, setup, code, phrase
+):
+    # The service's own tests hold these rules; this is the MCP seam: a refusal comes back
+    # as isError with the code and the wording, not as a server error, and stores nothing.
+    target, arguments = setup(mcp, db, brand)
+    stored = len(db.rows("generations"))
+
+    result = _start(mcp, target, **arguments)
+
+    assert result["isError"] is True
+    error = result["structuredContent"]["error"]
+    assert error["code"] == code
+    assert phrase in error["message"]
+    assert len(db.rows("generations")) == stored
+    assert omni.created == []
+
+
+def test_a_failed_video_comes_back_with_the_web_apps_error_code_and_message(mcp, db, brand, omni):
+    omni.script = Script(fail_with=ProviderError("CONTENT_POLICY", "blocked"))
+    video_id = _start(mcp, brand)["structuredContent"]["id"]
+
+    fetched = _fetch_until_finished(mcp, video_id)
+
+    expected_message = (
+        "Google blocked this prompt. Videos can't show real people's names or likenesses. "
+        "Remove the reference and try again. You weren't charged."
+    )
+    meta = fetched["structuredContent"]
+    assert fetched["isError"] is False
+    assert (meta["status"], meta["error_code"], meta["error_message"]) == (
+        "failed", "CONTENT_POLICY", expected_message,
+    )
+    assert not [c for c in fetched["content"] if c["type"] == "image"]
+    listed = mcp.call_tool("list_generations", {"brand_id": brand["id"], "outcome": "failed"})
+    [item] = listed["structuredContent"]["items"]
+    assert (item["error_code"], item["error_message"]) == ("CONTENT_POLICY", expected_message)

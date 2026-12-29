@@ -1,6 +1,8 @@
 import httpx
 from google.genai import errors as genai_errors
 
+from app.services import video_limits
+
 ERROR_USER_MESSAGES: dict[str, str] = {
     "INVALID_KEY":           "Your provider key was rejected. Please check your keys.",
     "RATE_LIMITED":          "The provider is currently rate-limiting your account. Please try again in a moment.",
@@ -54,6 +56,8 @@ def classify_provider_error(exc: Exception) -> tuple[str, str]:
 
 # What a failed video tells the User. Codes shared with images keep their meaning,
 # but the words are about a video; links to AI Studio are added by the web app.
+# A message may name one of Basar's time limits as {create_limit} or {video_limit};
+# read them through ``video_error_message`` so the figure follows the limit.
 VIDEO_ERROR_MESSAGES: dict[str, str] = {
     **ERROR_USER_MESSAGES,
     "CONTENT_POLICY": (
@@ -69,8 +73,14 @@ VIDEO_ERROR_MESSAGES: dict[str, str] = {
         "Try again later, or raise the limit in AI Studio."
     ),
     "TIMEOUT": (
-        "This video took too long. Google didn't finish it within 10 minutes, "
+        "This video took too long. Google didn't finish it within {video_limit}, "
         "so Basar cancelled it. Try again."
+    ),
+    # Google never accepted this one, so the 10-minute wording would say it was making a
+    # video it never started. Recorded as TIMEOUT all the same (see VIDEO_ERROR_CODES).
+    "CREATE_TIMEOUT": (
+        "Google didn't accept this video within {create_limit}, so Basar stopped waiting. "
+        "Try again."
     ),
     "INTERRUPTED": (
         "This video was interrupted: Basar restarted before Google accepted it. Try again."
@@ -86,3 +96,22 @@ VIDEO_ERROR_MESSAGES: dict[str, str] = {
     "EMPTY_RESPONSE": "Google returned no video. Try again.",
     "INVALID_KEY": "Google rejected this Brand's Gemini key. Check it on the Keys page.",
 }
+
+
+# A failure's wording may be its own, while the code stored on the Generation (and counted
+# by the admin pages) is another: spec-30 keeps one TIMEOUT code for both video timeouts.
+VIDEO_ERROR_CODES: dict[str, str] = {"CREATE_TIMEOUT": "TIMEOUT"}
+
+
+def video_error_code(reason: str) -> str:
+    """The code a video failure is recorded under, given the reason it failed."""
+    return VIDEO_ERROR_CODES.get(reason, reason)
+
+
+def video_error_message(reason: str) -> str:
+    """What a video failed for ``reason`` tells the User, with Basar's time limits filled in."""
+    message = VIDEO_ERROR_MESSAGES.get(reason, VIDEO_ERROR_MESSAGES["PROVIDER_SERVER_ERROR"])
+    return message.format(
+        create_limit=video_limits.in_minutes(video_limits.CREATE_TIME_LIMIT),
+        video_limit=video_limits.in_minutes(video_limits.VIDEO_TIME_LIMIT),
+    )

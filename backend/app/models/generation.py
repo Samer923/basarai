@@ -120,12 +120,17 @@ class GenerateRequest(BaseModel):
         return _clean_prompt(v)
 
 
+#: How long a video may be. The Cost Estimate table in app/services/presets.py
+#: (VIDEO_LENGTHS_SECONDS) offers exactly these lengths; a test holds the two together.
+VideoLengthSeconds = Literal[4, 8, 12]
+
+
 class VideoRequest(BaseModel):
     """What a User or Agent asks for when starting a video Generation."""
 
     prompt: str = Field(..., min_length=3, max_length=4000)
     platform_preset: VideoPresetEnum
-    length_seconds: Literal[4, 8, 12] = 8
+    length_seconds: VideoLengthSeconds = 8
     logo_mode: LogoModeEnum = LogoModeEnum.none
     start_image_generation_id: UUID | None = None
 
@@ -183,6 +188,7 @@ class GenerationHistoryItem(BaseModel):
     start_image_generation_id: str | None
     cost_estimate_usd: float | None
     warnings: list[str]
+    error_code: str | None
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None

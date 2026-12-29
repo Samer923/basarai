@@ -13,7 +13,15 @@ from app.services.providers.base import ProviderError
 from tests import test_generation_service as web_generation_tests
 from tests.test_generation_service import OWNER, STRANGER
 from tests.test_generation_service import _request as _image_request
-from tests.video_fakes import CLIP, FakeClock, FakeFfmpeg, FakeOmni, Script
+from tests.video_fakes import (
+    CLIP,
+    FakeClock,
+    FakeFfmpeg,
+    FakeOmni,
+    Script,
+    png_bytes,
+    seed_image,
+)
 
 # The fake Supabase and a Brand with OpenAI and Gemini keys.
 db = web_generation_tests.db
@@ -330,7 +338,26 @@ async def test_a_create_call_past_240_seconds_fails_with_timeout(db, brand, omni
 
     [row] = db.rows("generations")
     assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+    assert "didn't accept this video within 4 minutes" in row["error_message"]
     assert omni.cancelled == ["interaction-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_create_call_that_never_returns_is_given_up_at_the_time_limit(
+    db, brand, omni, ffmpeg, monkeypatch
+):
+    # The real 240 s would make the test wait 240 s, so the limit is shortened; the
+    # create call hangs for good, so only the wait_for limit can end it.
+    monkeypatch.setattr(videos, "CREATE_TIME_LIMIT", timedelta(seconds=0.05))
+    omni.create_hangs = True
+
+    await asyncio.wait_for(_start_and_finish(db, brand), timeout=5)
+
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+    assert "didn't accept this video within 4 minutes" in row["error_message"]
+    assert row.get("provider_request_id") is None
+    assert omni.cancelled == []
 
 
 @pytest.mark.asyncio
@@ -430,6 +457,61 @@ async def test_a_video_never_accepted_by_google_is_interrupted_after_300_seconds
 
 
 @pytest.mark.asyncio
+async def test_an_unsent_video_counts_its_300_seconds_from_sending_not_from_creation(
+    db, brand, omni, ffmpeg, clock
+):
+    # Ticket #33: age counts from sent_at. Waiting in line before sending doesn't count.
+    created = (clock.now() - timedelta(seconds=400)).isoformat()
+    sent = (clock.now() - timedelta(seconds=100)).isoformat()
+    _seed_running(db, brand, created_at=created, sent_at=sent)
+
+    videos.resume_video_generations(db)
+
+    assert db.rows("generations")[0]["status"] == "processing"
+
+
+def test_reading_an_unsent_video_counts_its_300_seconds_from_sending(db, brand):
+    # Reading a Generation runs the same rule on the real clock.
+    real_now = datetime.now(UTC)
+    row = _seed_running(db, brand, created_at=(real_now - timedelta(seconds=400)).isoformat(),
+                        sent_at=(real_now - timedelta(seconds=100)).isoformat())
+
+    fetched = generations.get_agent_generation(db, OWNER, row["id"])
+
+    assert fetched.generation.status == "processing"
+
+
+@pytest.mark.asyncio
+async def test_a_video_never_sent_before_a_restart_is_interrupted_after_300_seconds(
+    db, brand, omni, ffmpeg, clock
+):
+    # A restart between storing and sending leaves a pending row with no sent_at;
+    # PR #44 keeps ending those too, counted from creation.
+    lost = (clock.now() - timedelta(seconds=301)).isoformat()
+    _seed_running(db, brand, status="pending", created_at=lost)
+
+    videos.resume_video_generations(db)
+
+    [stored] = db.rows("generations")
+    assert (stored["status"], stored["error_code"]) == ("failed", "INTERRUPTED")
+
+
+@pytest.mark.asyncio
+async def test_a_processing_video_with_no_sent_at_is_swept_like_the_read_path_ends_it(
+    db, brand, omni, ffmpeg, clock
+):
+    # The 300 s count starts at sent_at, else created_at (migration 00022's COALESCE), so
+    # the startup sweep and reading the Generation agree on a processing row without one.
+    lost = (clock.now() - timedelta(seconds=301)).isoformat()
+    _seed_running(db, brand, created_at=lost, sent_at=None)
+
+    videos.resume_video_generations(db)
+
+    [stored] = db.rows("generations")
+    assert (stored["status"], stored["error_code"]) == ("failed", "INTERRUPTED")
+
+
+@pytest.mark.asyncio
 async def test_a_restart_during_the_copy_resumes_the_copy(db, brand, omni, ffmpeg, clock):
     omni.script = Script(polls_until_done=1, download_failures=1)
     _seed_sent(db, brand, clock)
@@ -517,7 +599,7 @@ def _complete_kit(db, brand):
 
 
 def _with_logo(db, brand) -> bytes:
-    logo = web_generation_tests._png((40, 40), "blue")
+    logo = png_bytes((40, 40), "blue")
     path = f"brands/{brand['id']}/logo.png"
     db.storage_objects[(settings.STORAGE_BUCKET, path)] = logo
     db.table("brands").update({"logo_path": path}).eq("id", brand["id"]).execute()
@@ -584,21 +666,9 @@ async def test_a_failed_stamp_counts_as_a_failed_copy(db, brand, omni, ffmpeg):
     assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
 
 
-def _seed_image(db, brand, **overrides) -> dict:
-    path = f"brands/{brand['id']}/generations/start.png"
-    db.storage_objects[(settings.STORAGE_BUCKET, path)] = web_generation_tests._png((64, 64))
-    row = {
-        "brand_id": brand["id"], "prompt": "A croissant", "provider": "openai",
-        "model": "gpt-image-2", "platform_preset": "instagram_post", "width": 1080,
-        "height": 1080, "logo_mode": "none", "status": "succeeded", "image_path": path,
-        "completed_at": datetime.now(UTC).isoformat(), **overrides,
-    }
-    return db.seed("generations", **row)
-
-
 @pytest.mark.asyncio
 async def test_a_start_image_is_sent_as_the_first_frame_and_remembered(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand, platform_preset="instagram_story", width=1080, height=1920)
+    start = seed_image(db, brand, platform_preset="instagram_story", width=1080, height=1920)
 
     await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
@@ -612,7 +682,7 @@ async def test_a_start_image_is_sent_as_the_first_frame_and_remembered(db, brand
 
 @pytest.mark.asyncio
 async def test_a_start_image_of_another_shape_is_allowed_with_a_crop_warning(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand)  # 1:1
+    start = seed_image(db, brand)  # 1:1
 
     started = await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
@@ -622,8 +692,8 @@ async def test_a_start_image_of_another_shape_is_allowed_with_a_crop_warning(db,
 @pytest.mark.asyncio
 async def test_a_start_image_must_be_a_succeeded_image_of_the_same_brand(db, brand, omni, ffmpeg):
     other_brand = db.seed("brands", owner_user_id=OWNER, name="Tea Co", logo_path=None)
-    failed = _seed_image(db, brand, status="failed", image_path=None, error_code="TIMEOUT")
-    elsewhere = _seed_image(db, other_brand)
+    failed = seed_image(db, brand, status="failed", image_path=None, error_code="TIMEOUT")
+    elsewhere = seed_image(db, other_brand)
     a_video = _seed_running(db, brand, status="failed", error_code="TIMEOUT",
                             completed_at=datetime.now(UTC).isoformat())
 
@@ -639,7 +709,7 @@ async def test_a_start_image_must_be_a_succeeded_image_of_the_same_brand(db, bra
 @pytest.mark.asyncio
 async def test_google_refusing_the_logo_beside_a_start_image_falls_back_to_words(db, brand, omni, ffmpeg):
     _with_logo(db, brand)
-    start = _seed_image(db, brand)
+    start = seed_image(db, brand)
     omni.refuse_logo_with_start_image = True
 
     await _start_and_finish(db, brand, start_image_generation_id=start["id"], logo_mode="prompt")
@@ -652,7 +722,7 @@ async def test_google_refusing_the_logo_beside_a_start_image_falls_back_to_words
 
 @pytest.mark.asyncio
 async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, omni, ffmpeg):
-    start = _seed_image(db, brand)
+    start = seed_image(db, brand)
     await _start_and_finish(db, brand, start_image_generation_id=start["id"])
 
     await generation_history.delete_generation(db, OWNER, brand["id"], start["id"])
@@ -666,7 +736,7 @@ async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, o
 
 
 def _history_fixture(db, brand, clock):
-    image = _seed_image(db, brand)
+    image = seed_image(db, brand)
     finished = _seed_running(db, brand, status="succeeded", provider_request_id="i-1",
                              video_path="v.mp4", poster_path="v.jpg",
                              completed_at=clock.now().isoformat())

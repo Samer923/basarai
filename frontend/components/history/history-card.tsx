@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Loader2, TriangleAlert } from 'lucide-react'
 import type { GenerationHistoryItem } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
-import { TILE_ROW_HEIGHT, tileCaption, tileCornerLabel, tileWidth } from '@/lib/history'
+import { TILE_ROW_HEIGHT, tileCaption, tileCornerLabel, tileStyle } from '@/lib/history'
 import { isRunning } from '@/lib/video'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
 
@@ -65,7 +65,7 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
   const running = isRunning(item.status)
   const failed = item.status === 'failed'
   const caption = tileCaption(item)
-  const width = tileWidth(item, TILE_ROW_HEIGHT)
+  const style = tileStyle(item, TILE_ROW_HEIGHT)
 
   async function handleConfirmDelete() {
     setDeleting(true)
@@ -115,8 +115,8 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
   return (
     <>
       <div
-        className="group relative shrink-0 grow-0 overflow-hidden rounded-lg border bg-surface-sunken transition-shadow duration-fast hover:shadow-md max-sm:!w-full"
-        style={{ width, height: TILE_ROW_HEIGHT, maxWidth: '100%' }}
+        className="group relative shrink-0 grow-0 overflow-hidden rounded-lg border bg-surface-sunken transition-shadow duration-fast hover:shadow-md"
+        style={style}
       >
         <Link href={href} className="block h-full w-full no-underline" aria-label={item.prompt_excerpt}>
           {media}

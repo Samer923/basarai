@@ -8,9 +8,14 @@ real client raises.
 """
 
 import asyncio
+import io
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
+from PIL import Image
+
+from app.config import settings
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import InputRefusedError, Interaction
 
@@ -38,12 +43,15 @@ class FakeOmni:
         self.refuse_logo_with_start_image = False
         self.cancel_error: ProviderError | None = None
         self.create_delay_seconds = 0.0
+        self.create_hangs = False  # the create call never returns
         self.clock: FakeClock | None = None
         self._polls: dict[str, int] = {}
         self._download_attempts: dict[str, int] = {}
 
     async def create(self, *, api_key, model, prompt, aspect_ratio, length_seconds,
                      start_image=None, logo=None) -> str:
+        if self.create_hangs:
+            await asyncio.Event().wait()
         if self.create_delay_seconds and self.clock is not None:
             await self.clock.sleep(self.create_delay_seconds)
         call = {
@@ -119,3 +127,33 @@ class FakeFfmpeg:
             raise self.stamp_error
         self.stamped.append((mp4, logo))
         return b"stamped:" + mp4
+
+
+def png_bytes(size: tuple[int, int] = (64, 64), color: str = "white") -> bytes:
+    """A real PNG of ``size``: what a stored image Generation holds."""
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, format="PNG")
+    return out.getvalue()
+
+
+def jpeg_bytes(size: tuple[int, int] = (720, 1280), color: str = "navy") -> bytes:
+    """A real JPEG of ``size``: what a video's first frame looks like."""
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, format="JPEG")
+    return out.getvalue()
+
+
+def seed_image(db, brand, size: tuple[int, int] = (1080, 1080), **overrides) -> dict:
+    """A succeeded image Generation of ``brand``, with its PNG in Storage: a Start Image."""
+    path = f"brands/{brand['id']}/generations/{uuid4()}.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = png_bytes(size)
+    return db.seed(
+        "generations",
+        **{
+            "brand_id": brand["id"], "prompt": "A latte", "provider": "openai",
+            "model": "gpt-image-2", "platform_preset": "instagram_post",
+            "width": size[0], "height": size[1], "logo_mode": "none",
+            "status": "succeeded", "image_path": path,
+            "completed_at": datetime.now(UTC).isoformat(), **overrides,
+        },
+    )

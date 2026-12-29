@@ -78,6 +78,7 @@ def _history_item(row: dict) -> GenerationHistoryItem:
         **{
             **generation_fields(row),
             "prompt_excerpt": _prompt_excerpt(row["prompt"]),
+            "error_code": row.get("error_code") if failed else None,
             "error_message": row.get("error_message") if failed else None,
         }
     )

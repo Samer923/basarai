@@ -34,7 +34,7 @@ from app.models.generation import (
     LogoModeEnum,
 )
 from app.services.brands import get_owned_brand_row
-from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
+from app.services.error_mapping import classify_provider_error, video_error_message
 from app.services.errors import (
     InternalError,
     LimitReachedError,
@@ -437,40 +437,59 @@ async def drain_background_runs() -> None:
         await asyncio.gather(*_background_runs, return_exceptions=True)
 
 
-# A video still unsent this long after it was created was lost in a restart before
-# Google accepted it: the create call alone may take up to 240 s.
+# A video without an interaction id this long after it was sent was lost in a restart
+# before Google accepted it: the create call alone may take up to 240 s. A pending one
+# (lost before it was even sent) has no ``sent_at`` and counts from creation.
 UNSENT_AFTER = timedelta(seconds=300)
 
 
 def unsent_before(now: datetime | None = None) -> datetime:
-    """Running videos without an interaction id created before this instant were lost."""
+    """A running video whose 300 s count started before this instant was lost."""
     return (now or datetime.now(UTC)) - UNSENT_AFTER
+
+
+# When a running video's 300 s count starts: the first of these columns it has a value
+# for — when it was sent, else when it was made. Migration 00022 says the same in SQL,
+# as COALESCE(sent_at, created_at), and both readings below are built from this one.
+UNSENT_COUNTS_FROM = ("sent_at", "created_at")
+
+
+def _unsent_since(row: dict) -> datetime:
+    """When this running video's 300 s count started (``UNSENT_COUNTS_FROM``)."""
+    return as_datetime(next(row[c] for c in UNSENT_COUNTS_FROM if row.get(c)))
+
+
+def _unsent_filter(cutoff: str) -> str:
+    """``UNSENT_COUNTS_FROM`` before ``cutoff``, as a PostgREST ``or`` filter."""
+    sent, made = UNSENT_COUNTS_FROM
+    return f"{sent}.lt.{cutoff},and({sent}.is.null,{made}.lt.{cutoff})"
 
 
 def _unsent_failure() -> dict:
     return {
         "status": GenerationStatusEnum.failed.value,
         "error_code": "INTERRUPTED",
-        "error_message": VIDEO_ERROR_MESSAGES["INTERRUPTED"],
+        "error_message": video_error_message("INTERRUPTED"),
         "completed_at": datetime.now(UTC).isoformat(),
     }
 
 
 def fail_unsent_videos(client: Client, now: datetime, brand_id: UUID | str | None = None) -> None:
     """Record running videos Google never accepted, past ``UNSENT_AFTER``, as INTERRUPTED."""
+    cutoff = unsent_before(now).isoformat()
     query = (
         client.table("generations")
         .update(_unsent_failure())
         .eq("kind", GenerationKindEnum.video.value)
         .in_("status", list(_RUNNING_STATUSES))
         .is_("provider_request_id", "null")
-        .lt("created_at", unsent_before(now).isoformat())
+        .or_(_unsent_filter(cutoff))
     )
     if brand_id is not None:
         query = query.eq("brand_id", str(brand_id))
-    updated = query.execute()
-    if updated.data:
-        logger.info("videos interrupted count=%d", len(updated.data))
+    interrupted = len(query.execute().data or [])
+    if interrupted:
+        logger.info("videos interrupted count=%d", interrupted)
 
 
 def stale_before(now: datetime | None = None) -> datetime:
@@ -492,7 +511,7 @@ def _is_stale(row: dict) -> bool:
         return False
     if row.get("kind") == GenerationKindEnum.video.value:
         # A video Google has accepted is followed by its run, never ended by age alone.
-        return not row.get("provider_request_id") and as_datetime(row["created_at"]) < unsent_before()
+        return not row.get("provider_request_id") and _unsent_since(row) < unsent_before()
     return as_datetime(row["created_at"]) < stale_before()
 
 

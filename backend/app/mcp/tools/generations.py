@@ -5,7 +5,6 @@ stops a tool after 60 seconds), so the Agent fetches the Generation until it is 
 """
 
 import base64
-from typing import Literal
 from uuid import UUID
 
 import pydantic
@@ -23,25 +22,86 @@ from app.models.generation import (
     ImagePresetEnum,
     LogoModeEnum,
     ProviderEnum,
+    VideoLengthSeconds,
     VideoPresetEnum,
     VideoRequest,
 )
-from app.services import generations, videos
-from app.services.presets import generation_options
+from app.services import generations, presets, videos
+from app.services.generation_rows import generation_fields
+
+DEFAULT_VIDEO_LENGTH: int = VideoRequest.model_fields["length_seconds"].default
 
 
 class StartedGeneration(BaseModel):
+    """A Generation just started, image or video; get_generation fetches the rest."""
+
     id: str
     status: GenerationStatusEnum
-
-
-class StartedVideo(BaseModel):
-    id: str
-    status: GenerationStatusEnum
-    length_seconds: int
-    cost_estimate_usd: float
-    """What Google will likely charge the User's Gemini key, in US dollars."""
+    kind: GenerationKindEnum
+    length_seconds: int | None
+    start_image_generation_id: str | None
+    cost_estimate_usd: float | None
+    """For a video: what Google will likely charge the User's Gemini key, in US dollars."""
+    image_url: str | None
+    video_url: str | None
     warnings: list[str]
+
+    @classmethod
+    def from_row(cls, row: dict) -> "StartedGeneration":
+        """The Generation just stored, as the Agent sees it."""
+        fields = generation_fields(row)
+        return cls(
+            id=fields["id"],
+            status=fields["status"],
+            kind=fields["kind"],
+            length_seconds=fields["length_seconds"],
+            start_image_generation_id=fields["start_image_generation_id"],
+            cost_estimate_usd=fields["cost_estimate_usd"],
+            image_url=fields["image_url"],
+            video_url=fields["video_url"],
+            warnings=fields["warnings"],
+        )
+
+
+def _cost_estimate_label(seconds: int) -> str:
+    return f"${presets.video_cost_estimate_usd(seconds):.2f} for {seconds} s"
+
+
+def generate_video_description() -> str:
+    """generate_video's description, with the Cost Estimates and limits Basar enforces today."""
+    *shorter, longest = presets.VIDEO_LENGTHS_SECONDS
+    cost_estimates = ", ".join(
+        _cost_estimate_label(s) + (" (the default)" if s == DEFAULT_VIDEO_LENGTH else "")
+        for s in shorter
+    ) + f" and {_cost_estimate_label(longest)}"
+    lengths = ", ".join(str(s) for s in shorter) + f" or {longest}"
+    minutes = int(videos.VIDEO_TIME_LIMIT.total_seconds() // 60)
+    limit = videos.RUNNING_LIMIT
+    return f"""Start making an on-brand video with sound for a Brand; returns the Generation id at once.
+
+Google makes it on the Brand's Gemini key, which must be on a paid plan:
+about {cost_estimates}, on the User's own Gemini bill. Tell the User the price
+before starting one, and make only the videos the User asked for.
+Videos usually take under a minute, sometimes a few; Basar cancels one
+after {minutes} minutes. Call get_generation with the returned id until its
+status is succeeded or failed. The Brand Kit, if complete, shapes it.
+
+- prompt: what the video should show and sound like (3 to 4000
+  characters). No speech unless asked for.
+- platform_preset: the id of a Platform Preset of kind video, from
+  list_generation_options: vertical 9:16 or landscape 16:9, 720p.
+- length_seconds: {lengths}.
+- logo_mode: none (default), prompt (Google is shown the Brand logo),
+  watermark (Basar stamps it bottom right) or both. Watermark and both
+  need a logo uploaded in the web app.
+- start_image_generation_id: a succeeded image Generation of the same
+  Brand to animate as the first frame. Another shape is center-cropped
+  (warnings says so).
+
+At most {limit} Generations may be in progress at once across all the User's
+Brands (every running video, and images started by Agents); one more is
+refused until one finishes.
+"""
 
 
 RUNNING_VIDEO_NOTE = "Videos usually take under a minute, sometimes a few. Call get_generation again."
@@ -60,7 +120,7 @@ def register(server: MCPServer) -> None:
           Estimate in US dollars on the User's own Gemini bill. Pass the id of a
           video preset and one of these lengths to generate_video.
         """
-        return generation_options()
+        return presets.generation_options()
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -106,7 +166,7 @@ def register(server: MCPServer) -> None:
         row = await generations.start_agent_generation(
             service_client(), current_user_id(), brand_id, request
         )
-        return StartedGeneration(id=row["id"], status=row["status"])
+        return StartedGeneration.from_row(row)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -115,41 +175,17 @@ def register(server: MCPServer) -> None:
             destructive_hint=False,
             idempotent_hint=False,
             open_world_hint=True,
-        )
+        ),
+        description=generate_video_description(),
     )
     async def generate_video(
         brand_id: UUID,
         prompt: str,
         platform_preset: VideoPresetEnum,
-        length_seconds: Literal[4, 8, 12] = 8,
+        length_seconds: VideoLengthSeconds = DEFAULT_VIDEO_LENGTH,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
         start_image_generation_id: UUID | None = None,
-    ) -> StartedVideo:
-        """Start making an on-brand video with sound for a Brand; returns the Generation id at once.
-
-        Google makes it on the Brand's Gemini key, which must be on a paid plan:
-        about $0.28 for 4 s, $0.56 for 8 s (the default) and $0.83 for 12 s, on
-        the User's own Gemini bill. Tell the User the price before starting one.
-        Videos usually take under a minute, sometimes a few; Basar cancels one
-        after 10 minutes. Call get_generation with the returned id until its
-        status is succeeded or failed. The Brand Kit, if complete, shapes it.
-
-        - prompt: what the video should show and sound like (3 to 4000
-          characters). No speech unless asked for.
-        - platform_preset: the id of a Platform Preset of kind video, from
-          list_generation_options: vertical 9:16 or landscape 16:9, 720p.
-        - length_seconds: 4, 8 or 12.
-        - logo_mode: none (default), prompt (Google is shown the Brand logo),
-          watermark (Basar stamps it bottom right) or both. Watermark and both
-          need a logo uploaded in the web app.
-        - start_image_generation_id: a succeeded image Generation of the same
-          Brand to animate as the first frame. Another shape is center-cropped
-          (warnings says so).
-
-        At most 3 Generations may be in progress at once across all the User's
-        Brands (every running video, and images started by Agents); a 4th is
-        refused until one finishes.
-        """
+    ) -> StartedGeneration:
         try:
             request = VideoRequest(
                 prompt=prompt,
@@ -163,13 +199,7 @@ def register(server: MCPServer) -> None:
         row = await videos.start_video_generation(
             service_client(), current_user_id(), brand_id, request, source=GenerationSourceEnum.agent
         )
-        return StartedVideo(
-            id=row["id"],
-            status=row["status"],
-            length_seconds=row["length_seconds"],
-            cost_estimate_usd=float(row["cost_estimate_usd"]),
-            warnings=list(row.get("warnings") or []),
-        )
+        return StartedGeneration.from_row(row)
 
     @server.tool(annotations=ToolAnnotations(title="Get a Generation", read_only_hint=True))
     def get_generation(generation_id: UUID) -> CallToolResult:

@@ -5,11 +5,13 @@ import Link from 'next/link'
 import { ArrowLeft, Clapperboard, Loader2 } from 'lucide-react'
 import { apiRequest, ApiError } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import { costLabel, isRunning, startImageLine } from '@/lib/video'
+import { costLabel, isRunning } from '@/lib/video'
+import { startImageLine, startImageStateFromError, type StartImageState } from '@/lib/start-images'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { HistoryDownloadButton } from './history-download-button'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+import { ErrorMessage } from '@/components/generation/error-message'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Notice } from '@/components/ui/notice'
@@ -33,7 +35,7 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
   const running = isRunning(detail.status)
   const showImage = !isVideo && Boolean(detail.image_url) && !imageUnavailable
   const shouldShowUnavailable = !isVideo && detail.status === 'succeeded' && !showImage
-  const startImageExists = useStartImageExists(brandId, isVideo ? detail.start_image_generation_id : null)
+  const startImage = useStartImageLookup(brandId, isVideo ? detail.start_image_generation_id : null)
 
   useEffect(() => {
     setImageUnavailable(false)
@@ -137,19 +139,17 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         {isVideo && (
           <div>
             <h3 className="text-[13px] font-medium text-muted-foreground">Start Image</h3>
-            {detail.start_image_generation_id && startImageExists ? (
+            {startImage === 'linked' ? (
               <Link
                 href={`/${brandId}/history/${detail.start_image_generation_id}`}
                 className="mt-1 inline-block text-[14px] text-brand underline underline-offset-2"
               >
                 The image this video starts from
               </Link>
-            ) : !detail.start_image_generation_id || startImageExists === false ? (
-              <p className="mt-1 text-[14px]">
-                {startImageLine(detail.start_image_generation_id, false)}
-              </p>
-            ) : (
+            ) : startImage === 'loading' ? (
               <p className="mt-1 text-[14px] text-muted-foreground">…</p>
+            ) : (
+              <p className="mt-1 text-[14px]">{startImageLine(startImage)}</p>
             )}
           </div>
         )}
@@ -159,7 +159,12 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         )}
 
         {detail.status === 'failed' && detail.error_code && (
-          <Notice variant="danger">{detail.error_message ?? detail.error_code}</Notice>
+          <ErrorMessage
+            code={detail.error_code}
+            message={detail.error_message ?? detail.error_code}
+            brandId={brandId}
+            kind={detail.kind}
+          />
         )}
       </div>
 
@@ -199,22 +204,23 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
   )
 }
 
-/** Whether a video's Start Image still exists; null while unknown or when there is none. */
-function useStartImageExists(brandId: string, startImageId: string | null): boolean | null {
-  const [exists, setExists] = useState<boolean | null>(null)
+/** A video's Start Image as the page shows it: none, still looking, linked or deleted. */
+function useStartImageLookup(brandId: string, startImageId: string | null): StartImageState {
+  const [state, setState] = useState<StartImageState>(startImageId ? 'loading' : 'none')
   useEffect(() => {
+    setState(startImageId ? 'loading' : 'none')
     if (!startImageId) return
     let cancelled = false
     apiRequest(`/brands/${brandId}/generations/${startImageId}`)
-      .then(() => !cancelled && setExists(true))
+      .then(() => !cancelled && setState('linked'))
       .catch((err) => {
-        if (!cancelled && err instanceof ApiError && err.code === 'GENERATION_NOT_FOUND') setExists(false)
+        if (!cancelled) setState(startImageStateFromError(err instanceof ApiError ? err.code : 'UNKNOWN'))
       })
     return () => {
       cancelled = true
     }
   }, [brandId, startImageId])
-  return exists
+  return state
 }
 
 function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Clapperboard, Download, Loader2 } from 'lucide-react'
 import { useVideoGeneration } from '@/hooks/use-video-generation'
@@ -24,11 +24,21 @@ import {
   VIDEO_PRESET_ROWS,
   costLabel,
   makeVideoLabel,
-  startImageCropWarning,
   videoMetaLine,
   type VideoLength,
 } from '@/lib/video'
-import type { GenerationHistoryItem, GenerationHistoryPage, LogoMode, VideoPreset } from '@/types'
+import {
+  EMPTY_STRIP,
+  promptExcerpt,
+  startImageChoices,
+  startImageCropWarning,
+  stripHasMore,
+  stripWithFailure,
+  stripWithPage,
+  type StartImageChoice,
+  type StartImageStrip,
+} from '@/lib/start-images'
+import type { GenerationDetail, GenerationHistoryPage, LogoMode, VideoPreset } from '@/types'
 
 const AI_STUDIO_BILLING = 'https://aistudio.google.com/usage'
 
@@ -43,23 +53,79 @@ interface VideoFormProps {
   modeToggle: React.ReactNode
 }
 
-/** The Brand's succeeded images, newest first: what a video can start from. */
-function useStartImages(brandId: string) {
-  const [images, setImages] = useState<GenerationHistoryItem[]>([])
+/**
+ * The Brand's succeeded images, newest first, a page at a time: what a video can start from.
+ * A page that fails leaves what is shown in place and the button offers another try.
+ */
+function useStartImagePages(brandId: string) {
+  const [strip, setStrip] = useState<StartImageStrip>(EMPTY_STRIP)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const request = useRef(0)
+
+  const fetchPage = useCallback(
+    (cursor: string | null) => {
+      const params = new URLSearchParams({ kind: 'image', status: 'succeeded' })
+      if (cursor) params.set('cursor', cursor)
+      return apiRequest<GenerationHistoryPage>(`/brands/${brandId}/generations?${params}`)
+    },
+    [brandId],
+  )
+
+  const load = useCallback(
+    async (cursor: string | null) => {
+      const id = request.current
+      try {
+        const page = await fetchPage(cursor)
+        if (request.current !== id) return
+        setStrip((prev) => stripWithPage(prev, page))
+      } catch {
+        if (request.current !== id) return
+        setStrip(stripWithFailure)
+      }
+    },
+    [fetchPage],
+  )
+
   useEffect(() => {
+    request.current += 1
+    setStrip(EMPTY_STRIP)
+    void load(null)
+  }, [load])
+
+  async function loadMore() {
+    if (loadingMore) return
+    setLoadingMore(true)
+    try {
+      await load(strip.cursor)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  return { loaded: strip.images, hasMore: stripHasMore(strip), failed: strip.failed, loadingMore, loadMore }
+}
+
+/** The image a "Make a video from this" link chose, fetched on its own so an older one shows. */
+function usePreselectedStartImage(brandId: string, preselectedId: string | null) {
+  const [preselected, setPreselected] = useState<StartImageChoice | null>(null)
+
+  useEffect(() => {
+    setPreselected(null)
+    if (!preselectedId) return
     let cancelled = false
-    apiRequest<GenerationHistoryPage>(`/brands/${brandId}/generations?kind=image&status=succeeded`)
-      .then((page) => {
-        if (!cancelled) setImages(page.items.filter((item) => item.image_url))
+    apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${preselectedId}`)
+      .then((detail) => {
+        if (!cancelled) setPreselected({ ...detail, prompt_excerpt: promptExcerpt(detail.prompt) })
       })
       .catch(() => {
-        if (!cancelled) setImages([])
+        // The strip still shows the loaded pages; the User can pick another image there.
       })
     return () => {
       cancelled = true
     }
-  }, [brandId])
-  return images
+  }, [brandId, preselectedId])
+
+  return preselected
 }
 
 function VideoAccessNotice({
@@ -123,7 +189,9 @@ export function VideoForm({
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
   const { state, start, reset } = useVideoGeneration(brandId)
-  const startImages = useStartImages(brandId)
+  const { loaded, hasMore, failed: pageFailed, loadingMore, loadMore } = useStartImagePages(brandId)
+  const preselectedImage = usePreselectedStartImage(brandId, initialStartImageId ?? null)
+  const startImages = startImageChoices(loaded, preselectedImage)
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const startImage = startImages.find((image) => image.id === startImageId) ?? null
@@ -257,6 +325,22 @@ export function VideoForm({
                   <img src={image.image_url ?? ''} alt="" className="h-full w-full object-cover" />
                 </button>
               ))}
+              {hasMore && (
+                <button
+                  type="button"
+                  disabled={disabled || loadingMore}
+                  onClick={loadMore}
+                  className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-md border border-dashed border-border bg-card text-[12px] font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {loadingMore ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : pageFailed ? (
+                    'Try again'
+                  ) : (
+                    'Older images'
+                  )}
+                </button>
+              )}
             </div>
             {cropWarning && <p className="text-[12px] text-muted-foreground">{cropWarning}</p>}
           </div>
@@ -298,13 +382,14 @@ export function VideoForm({
             )}
           </Button>
           {state.status === 'error' && (
-            <ErrorMessage code={state.code} message={state.message} brandId={brandId} />
+            <ErrorMessage code={state.code} message={state.message} brandId={brandId} kind="video" />
           )}
           {failed && (
             <ErrorMessage
               code={failed.error_code ?? 'UNKNOWN'}
               message={failed.error_message ?? 'This video failed. Try again.'}
               brandId={brandId}
+              kind="video"
             />
           )}
           {video && video.warnings.length > 0 && (

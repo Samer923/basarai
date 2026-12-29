@@ -9,8 +9,19 @@ import type {
 /** The History gallery's row height in px: every tile is this high, in its own shape. */
 export const TILE_ROW_HEIGHT = 240
 
-export function tileWidth(size: { width: number; height: number }, rowHeight: number): number {
+function tileWidth(size: { width: number; height: number }, rowHeight: number): number {
   return Math.round((rowHeight * size.width) / size.height)
+}
+
+/**
+ * A tile's box: one row high, as wide as its own shape makes it — the same on a phone,
+ * where the row scrolls sideways instead of stacking tall tiles down the screen.
+ */
+export function tileStyle(
+  size: { width: number; height: number },
+  rowHeight: number,
+): { width: number; height: number } {
+  return { width: tileWidth(size, rowHeight), height: rowHeight }
 }
 
 type Tile = Pick<
