@@ -183,6 +183,7 @@ class GenerationHistoryItem(BaseModel):
     start_image_generation_id: str | None
     cost_estimate_usd: float | None
     warnings: list[str]
+    error_code: str | None
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
