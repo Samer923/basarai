@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "e2e": {
+      "command": "bash",
+      "args": ["-c", "cd frontend && exec npx e2e mcp"]
+    }
+  }
+}
