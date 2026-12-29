@@ -660,3 +660,74 @@ async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, o
     [video] = db.rows("generations")
     assert (video["kind"], video["status"]) == ("video", "succeeded")
     assert video["start_image_generation_id"] == start["id"]
+
+
+# -- History -------------------------------------------------------------------------------
+
+
+def _history_fixture(db, brand, clock):
+    image = _seed_image(db, brand)
+    finished = _seed_running(db, brand, status="succeeded", provider_request_id="i-1",
+                             video_path="v.mp4", poster_path="v.jpg",
+                             completed_at=clock.now().isoformat())
+    running = _seed_sent(db, brand, clock)
+    agent_image = _seed_running(db, brand, kind="image", source="agent", status="processing")
+    return image, finished, running, agent_image
+
+
+def test_history_shows_running_videos_beside_finished_generations(db, brand, clock):
+    image, finished, running, agent_image = _history_fixture(db, brand, clock)
+
+    page = generation_history.list_generations(db, OWNER, brand["id"])
+
+    ids = {item.id for item in page.items}
+    assert ids == {image["id"], finished["id"], running["id"]}
+    running_item = next(i for i in page.items if i.id == running["id"])
+    assert (running_item.kind, running_item.status) == ("video", "processing")
+
+
+def test_history_filters_by_kind_and_counts_each_kind(db, brand, clock):
+    image, finished, running, _ = _history_fixture(db, brand, clock)
+
+    videos_page = generation_history.list_generations(db, OWNER, brand["id"], kind="video")
+    images_page = generation_history.list_generations(db, OWNER, brand["id"], kind="image")
+
+    assert {i.id for i in videos_page.items} == {finished["id"], running["id"]}
+    assert {i.id for i in images_page.items} == {image["id"]}
+    assert videos_page.counts.model_dump() == {"everything": 3, "image": 1, "video": 2}
+
+
+def test_history_counts_follow_the_other_filters(db, brand, clock):
+    _history_fixture(db, brand, clock)
+
+    page = generation_history.list_generations(db, OWNER, brand["id"], status="succeeded")
+
+    assert page.counts.model_dump() == {"everything": 2, "image": 1, "video": 1}
+
+
+def test_an_unknown_kind_filter_is_refused(db, brand):
+    with pytest.raises(ValidationError):
+        generation_history.list_generations(db, OWNER, brand["id"], kind="gif")
+
+
+def test_a_running_video_can_be_opened_with_its_cost_and_length(db, brand, clock):
+    running = _seed_sent(db, brand, clock)
+
+    detail = generation_history.get_generation(db, OWNER, brand["id"], running["id"])
+
+    assert (detail.kind, detail.status, detail.length_seconds, detail.cost_estimate_usd) == (
+        "video", "processing", 8, 0.56,
+    )
+    assert detail.video_url is None and detail.download_filename is None
+
+
+def test_a_finished_video_links_its_mp4_and_first_frame_and_downloads_as_mp4(db, brand, clock):
+    _, finished, _, _ = _history_fixture(db, brand, clock)
+
+    detail = generation_history.get_generation(db, OWNER, brand["id"], finished["id"])
+
+    assert detail.video_url.endswith(f"/{settings.VIDEO_STORAGE_BUCKET}/v.mp4")
+    assert detail.poster_url.endswith(f"/{settings.VIDEO_STORAGE_BUCKET}/v.jpg")
+    assert detail.image_url is None
+    assert detail.download_filename.startswith("coffee-co-instagram_reel-")
+    assert detail.download_filename.endswith(".mp4")

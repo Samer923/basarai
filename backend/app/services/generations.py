@@ -544,12 +544,12 @@ class FetchedGeneration:
     """A PNG about ``PREVIEW_MAX_SIDE`` px on its longest side, once succeeded."""
 
 
-def _preview(client: Client, image_path: str) -> bytes | None:
+def _preview(client: Client, path: str, bucket: str) -> bytes | None:
     try:
-        stored = client.storage.from_(settings.STORAGE_BUCKET).download(image_path)
+        stored = client.storage.from_(bucket).download(path)
         return downscale_preview(stored, PREVIEW_MAX_SIDE)
     except Exception as e:  # noqa: BLE001 - no preview rather than no result
-        logger.warning("preview failed path=%s error_type=%s", image_path, type(e).__name__)
+        logger.warning("preview failed path=%s error_type=%s", path, type(e).__name__)
         return None
 
 
@@ -579,6 +579,10 @@ def get_agent_generation(
 
     row = fail_if_stale(client, row)
     generation = AgentGeneration(**generation_fields(row), brand_id=row["brand_id"])
-    succeeded = row["status"] == GenerationStatusEnum.succeeded.value
-    preview = _preview(client, row["image_path"]) if succeeded else None
+    preview = None
+    if row["status"] == GenerationStatusEnum.succeeded.value:
+        if row.get("kind") == GenerationKindEnum.video.value:
+            preview = _preview(client, row["poster_path"], settings.VIDEO_STORAGE_BUCKET)
+        else:
+            preview = _preview(client, row["image_path"], settings.STORAGE_BUCKET)
     return FetchedGeneration(generation=generation, preview_png=preview)

@@ -33,8 +33,10 @@ MCP_PATH = "/mcp"
 METADATA_PATH = "/.well-known/oauth-protected-resource/{rest:path}"
 
 _INSTRUCTIONS = (
-    "Basar creates on-brand images for the signed-in User's Brands. "
-    "Start with list_brands to find the Brand to work with."
+    "Basar creates on-brand images and videos for the signed-in User's Brands. "
+    "Start with list_brands to find the Brand to work with. Images start with "
+    "start_generation; videos (with sound, paid on the Brand's Gemini key) with "
+    "generate_video. Both return at once: fetch the result with get_generation."
 )
 
 

@@ -301,14 +301,15 @@ def test_history_lists_terminal_generations_newest_first(web, db, brand):
         db, brand, created_at="2026-06-02T10:00:00+00:00", status="failed",
         error_code="RATE_LIMIT", error_message="Rate limit exceeded",
     )
-    # Still running (recent): left out. A stale one would be listed as failed.
+    # A running image (recent): left out. A stale one would be listed as failed.
     _seed_generation(db, brand, status="pending")
 
     response = web.get(f"/brands/{brand['id']}/generations")
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"items", "next_cursor", "page_size"}
+    assert set(body) == {"items", "next_cursor", "page_size", "counts"}
+    assert body["counts"] == {"image": 2, "video": 0, "everything": 2}
     assert body["page_size"] == 24
     assert body["next_cursor"] is None
     assert [item["id"] for item in body["items"]] == [new["id"], old["id"]]

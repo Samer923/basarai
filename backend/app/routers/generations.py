@@ -71,6 +71,7 @@ async def list_generation_history(
     current_user: User = Depends(get_current_user),
     provider: str | None = Query(None),
     status: str | None = Query(None),
+    kind: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
     return generation_history.list_generations(
@@ -79,6 +80,7 @@ async def list_generation_history(
         brand_id,
         provider=provider,
         status=status,
+        kind=kind,
         cursor=cursor,
     )
 

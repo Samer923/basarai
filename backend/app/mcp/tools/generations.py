@@ -1,10 +1,11 @@
-"""Generation tools: list the options, start a Generation, then fetch it.
+"""Generation tools: list the options, start an image or a video, then fetch it.
 
-Starting returns at once; the image is made in the background (Codex stops a
-tool after 60 seconds), so the Agent fetches the Generation until it is done.
+Starting returns at once; the image or video is made in the background (Codex
+stops a tool after 60 seconds), so the Agent fetches the Generation until it is done.
 """
 
 import base64
+from typing import Literal
 from uuid import UUID
 
 import pydantic
@@ -15,19 +16,35 @@ from pydantic import BaseModel
 from app.mcp.context import current_user_id, service_client, validation_error
 from app.models.generation import (
     GenerateRequest,
+    GenerationKindEnum,
     GenerationOptions,
+    GenerationSourceEnum,
     GenerationStatusEnum,
     ImagePresetEnum,
     LogoModeEnum,
     ProviderEnum,
+    VideoPresetEnum,
+    VideoRequest,
 )
-from app.services import generations
+from app.services import generations, videos
 from app.services.presets import generation_options
 
 
 class StartedGeneration(BaseModel):
     id: str
     status: GenerationStatusEnum
+
+
+class StartedVideo(BaseModel):
+    id: str
+    status: GenerationStatusEnum
+    length_seconds: int
+    cost_estimate_usd: float
+    """What Google will likely charge the User's Gemini key, in US dollars."""
+    warnings: list[str]
+
+
+RUNNING_VIDEO_NOTE = "Videos usually take under a minute, sometimes a few. Call get_generation again."
 
 
 def register(server: MCPServer) -> None:
@@ -40,8 +57,8 @@ def register(server: MCPServer) -> None:
           Story", its width and height in pixels, and its kind: image or video.
           Pass the id of an image preset as platform_preset to start_generation.
         - video_lengths: how long a video can be, in seconds, each with its Cost
-          Estimate in US dollars on the User's own Gemini bill. Videos can't be
-          started yet.
+          Estimate in US dollars on the User's own Gemini bill. Pass the id of a
+          video preset and one of these lengths to generate_video.
         """
         return generation_options()
 
@@ -91,16 +108,83 @@ def register(server: MCPServer) -> None:
         )
         return StartedGeneration(id=row["id"], status=row["status"])
 
+    @server.tool(
+        annotations=ToolAnnotations(
+            title="Make a video",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=True,
+        )
+    )
+    async def generate_video(
+        brand_id: UUID,
+        prompt: str,
+        platform_preset: VideoPresetEnum,
+        length_seconds: Literal[4, 8, 12] = 8,
+        logo_mode: LogoModeEnum = LogoModeEnum.none,
+        start_image_generation_id: UUID | None = None,
+    ) -> StartedVideo:
+        """Start making an on-brand video with sound for a Brand; returns the Generation id at once.
+
+        Google makes it on the Brand's Gemini key, which must be on a paid plan:
+        about $0.28 for 4 s, $0.56 for 8 s (the default) and $0.83 for 12 s, on
+        the User's own Gemini bill. Tell the User the price before starting one.
+        Videos usually take under a minute, sometimes a few; Basar cancels one
+        after 10 minutes. Call get_generation with the returned id until its
+        status is succeeded or failed. The Brand Kit, if complete, shapes it.
+
+        - prompt: what the video should show and sound like (3 to 4000
+          characters). No speech unless asked for.
+        - platform_preset: the id of a Platform Preset of kind video, from
+          list_generation_options: vertical 9:16 or landscape 16:9, 720p.
+        - length_seconds: 4, 8 or 12.
+        - logo_mode: none (default), prompt (Google is shown the Brand logo),
+          watermark (Basar stamps it bottom right) or both. Watermark and both
+          need a logo uploaded in the web app.
+        - start_image_generation_id: a succeeded image Generation of the same
+          Brand to animate as the first frame. Another shape is center-cropped
+          (warnings says so).
+
+        At most 3 Generations may be in progress at once across all the User's
+        Brands (every running video, and images started by Agents); a 4th is
+        refused until one finishes.
+        """
+        try:
+            request = VideoRequest(
+                prompt=prompt,
+                platform_preset=platform_preset,
+                length_seconds=length_seconds,
+                logo_mode=logo_mode,
+                start_image_generation_id=start_image_generation_id,
+            )
+        except pydantic.ValidationError as e:
+            raise validation_error(e) from None
+        row = await videos.start_video_generation(
+            service_client(), current_user_id(), brand_id, request, source=GenerationSourceEnum.agent
+        )
+        return StartedVideo(
+            id=row["id"],
+            status=row["status"],
+            length_seconds=row["length_seconds"],
+            cost_estimate_usd=float(row["cost_estimate_usd"]),
+            warnings=list(row.get("warnings") or []),
+        )
+
     @server.tool(annotations=ToolAnnotations(title="Get a Generation", read_only_hint=True))
     def get_generation(generation_id: UUID) -> CallToolResult:
-        """Fetch a Generation by id: its status, and once finished its image or error.
+        """Fetch a Generation by id: its status, and once finished its image, video or error.
 
-        status is pending or processing while the image is being made (fetch
-        again in a few seconds), succeeded or failed once done.
+        status is pending or processing while it is being made (fetch again in a
+        few seconds; a video usually takes under a minute, sometimes a few),
+        succeeded or failed once done. kind says image or video.
 
-        - succeeded: a preview of about 512 px as image content, image_url (the
-          public full-size PNG) and the metadata (platform_preset, width,
+        - succeeded image: a preview of about 512 px as image content, image_url
+          (the public full-size PNG) and the metadata (platform_preset, width,
           height, provider, model, created_at, completed_at).
+        - succeeded video: a preview of its first frame as image content,
+          video_url (the public MP4, with sound), poster_url (the first frame),
+          length_seconds, cost_estimate_usd and the same metadata.
         - failed: error_code and error_message, which says what the User can do.
         """
         fetched = generations.get_agent_generation(
@@ -117,4 +201,9 @@ def register(server: MCPServer) -> None:
                 )
             )
         content.append(TextContent(type="text", text=fetched.generation.model_dump_json()))
+        running = fetched.generation.status in (
+            GenerationStatusEnum.pending, GenerationStatusEnum.processing
+        )
+        if running and fetched.generation.kind == GenerationKindEnum.video:
+            content.append(TextContent(type="text", text=RUNNING_VIDEO_NOTE))
         return CallToolResult(content=content, structured_content=meta)

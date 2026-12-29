@@ -31,10 +31,13 @@ class _Query:
         self._on_conflict: str | None = None
         self._negate_next = False
         self._ignore_duplicates = False
+        self._count = None
+        self._head = False
 
     # -- actions -----------------------------------------------------------
-    def select(self, _columns="*"):
+    def select(self, _columns="*", count=None, head=False):
         self._action = "select"
+        self._count, self._head = count, head
         return self
 
     def insert(self, payload):
@@ -111,6 +114,8 @@ class _Query:
         rows = self._client.tables.setdefault(self._table, [])
         if self._action == "select":
             data = [deepcopy(row) for row in self._matching()]
+            if self._count == "exact":
+                return SimpleNamespace(data=[] if self._head else data, count=len(data))
             for key, desc in reversed(self._orders):
                 data.sort(key=lambda row: _sortable(row.get(key)), reverse=desc)
             if self._limit is not None:

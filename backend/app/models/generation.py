@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 
 class ProviderEnum(str, Enum):
@@ -175,7 +175,7 @@ class GenerationHistoryItem(BaseModel):
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
     poster_url: str | None
@@ -188,10 +188,23 @@ class GenerationHistoryItem(BaseModel):
     completed_at: datetime | None
 
 
+class GenerationKindCounts(BaseModel):
+    """How many Generations of each kind History holds, under the other filters."""
+
+    image: int
+    video: int
+
+    @computed_field
+    @property
+    def everything(self) -> int:
+        return self.image + self.video
+
+
 class GenerationHistoryPage(BaseModel):
     items: list[GenerationHistoryItem]
     next_cursor: str | None
     page_size: Literal[24]
+    counts: GenerationKindCounts
 
 
 class GenerationDetailResponse(BaseModel):
@@ -204,7 +217,7 @@ class GenerationDetailResponse(BaseModel):
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     provider_request_id: str | None
     image_url: str | None
     video_url: str | None
