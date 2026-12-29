@@ -506,3 +506,157 @@ async def test_deleting_a_finished_video_removes_its_mp4_and_first_frame(db, bra
     assert _video_file(db, row["poster_path"]) is None
     assert db.rows("generations") == []
     assert omni.cancelled == []
+
+
+# -- the Brand Kit, the Logo and the Start Image -------------------------------------------
+
+
+def _complete_kit(db, brand):
+    db.seed("brand_kits", brand_id=brand["id"], status="complete", tagline="Fresh daily",
+            tone="formal", audience="office workers", colors=["#2563EB"], avoid_words="cheap")
+
+
+def _with_logo(db, brand) -> bytes:
+    logo = web_generation_tests._png((40, 40), "blue")
+    path = f"brands/{brand['id']}/logo.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = logo
+    db.table("brands").update({"logo_path": path}).eq("id", brand["id"]).execute()
+    return logo
+
+
+@pytest.mark.asyncio
+async def test_a_video_is_sent_the_brand_kit_composed_prompt_with_colors_as_names(db, brand, omni, ffmpeg):
+    _complete_kit(db, brand)
+
+    await _start_and_finish(db, brand)
+
+    prompt = omni.created[0]["prompt"]
+    assert prompt.startswith("You are a social media video director.")
+    assert "steady, slow camera moves" in prompt
+    assert "bright blue" in prompt and "#2563EB" not in prompt
+    assert prompt.rstrip().endswith("Steam rising from a fresh latte")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+async def test_watermark_and_both_without_a_logo_are_refused_up_front(db, brand, omni, ffmpeg, logo_mode):
+    with pytest.raises(ValidationError) as exc:
+        await videos.start_video_generation(db, OWNER, brand["id"], _video(logo_mode=logo_mode))
+
+    assert exc.value.code == "LOGO_REQUIRED"
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("logo_mode", "stamped", "logo_sent"),
+    [("none", False, False), ("prompt", False, True), ("watermark", True, False), ("both", True, True)],
+)
+async def test_each_logo_mode_stamps_and_shows_the_logo_as_it_says(
+    db, brand, omni, ffmpeg, logo_mode, stamped, logo_sent
+):
+    logo = _with_logo(db, brand)
+
+    await _start_and_finish(db, brand, logo_mode=logo_mode)
+
+    [row] = db.rows("generations")
+    assert row["status"] == "succeeded"
+    assert bool(ffmpeg.stamped) == stamped
+    assert (_video_file(db, row["video_path"]) == b"stamped:" + CLIP) == stamped
+    if stamped:
+        # The first frame is taken from the stamped clip, so it carries the Logo too.
+        assert _video_file(db, row["poster_path"]).endswith(b"stamped:")
+    call = omni.created[0]
+    assert (call["logo"] is not None) == logo_sent
+    if logo_sent:
+        assert call["logo"].data == logo
+        assert "The extra image is the brand's logo" in call["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stamp_counts_as_a_failed_copy(db, brand, omni, ffmpeg):
+    _with_logo(db, brand)
+    ffmpeg.stamp_error = RuntimeError("ffmpeg exited 1")
+
+    await _start_and_finish(db, brand, logo_mode="watermark")
+
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
+
+
+def _seed_image(db, brand, **overrides) -> dict:
+    path = f"brands/{brand['id']}/generations/start.png"
+    db.storage_objects[(settings.STORAGE_BUCKET, path)] = web_generation_tests._png((64, 64))
+    row = {
+        "brand_id": brand["id"], "prompt": "A croissant", "provider": "openai",
+        "model": "gpt-image-2", "platform_preset": "instagram_post", "width": 1080,
+        "height": 1080, "logo_mode": "none", "status": "succeeded", "image_path": path,
+        "completed_at": datetime.now(UTC).isoformat(), **overrides,
+    }
+    return db.seed("generations", **row)
+
+
+@pytest.mark.asyncio
+async def test_a_start_image_is_sent_as_the_first_frame_and_remembered(db, brand, omni, ffmpeg):
+    start = _seed_image(db, brand, platform_preset="instagram_story", width=1080, height=1920)
+
+    await _start_and_finish(db, brand, start_image_generation_id=start["id"])
+
+    video = next(r for r in db.rows("generations") if r["kind"] == "video")
+    assert video["start_image_generation_id"] == start["id"]
+    assert video["warnings"] == []
+    call = omni.created[0]
+    assert call["start_image"].data == db.storage_objects[(settings.STORAGE_BUCKET, start["image_path"])]
+    assert "Animate the provided first frame" in call["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_a_start_image_of_another_shape_is_allowed_with_a_crop_warning(db, brand, omni, ffmpeg):
+    start = _seed_image(db, brand)  # 1:1
+
+    started = await _start_and_finish(db, brand, start_image_generation_id=start["id"])
+
+    assert started["warnings"] == ["The start image is 1:1, so Google will center-crop it to 9:16."]
+
+
+@pytest.mark.asyncio
+async def test_a_start_image_must_be_a_succeeded_image_of_the_same_brand(db, brand, omni, ffmpeg):
+    other_brand = db.seed("brands", owner_user_id=OWNER, name="Tea Co", logo_path=None)
+    failed = _seed_image(db, brand, status="failed", image_path=None, error_code="TIMEOUT")
+    elsewhere = _seed_image(db, other_brand)
+    a_video = _seed_running(db, brand, status="failed", error_code="TIMEOUT",
+                            completed_at=datetime.now(UTC).isoformat())
+
+    for bad in (failed, elsewhere, a_video):
+        with pytest.raises(ValidationError) as exc:
+            await videos.start_video_generation(
+                db, OWNER, brand["id"], _video(start_image_generation_id=bad["id"])
+            )
+        assert exc.value.code == "START_IMAGE_INVALID"
+    assert not [r for r in db.rows("generations") if r["kind"] == "video" and r["status"] == "pending"]
+
+
+@pytest.mark.asyncio
+async def test_google_refusing_the_logo_beside_a_start_image_falls_back_to_words(db, brand, omni, ffmpeg):
+    _with_logo(db, brand)
+    start = _seed_image(db, brand)
+    omni.refuse_logo_with_start_image = True
+
+    await _start_and_finish(db, brand, start_image_generation_id=start["id"], logo_mode="prompt")
+
+    assert [call["logo"] is not None for call in omni.created] == [True, False]
+    retry = omni.created[1]["prompt"]
+    assert "=== LOGO ===" in retry and "extra image" not in retry
+    assert next(r for r in db.rows("generations") if r["kind"] == "video")["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_start_image_keeps_the_videos_made_from_it(db, brand, omni, ffmpeg):
+    start = _seed_image(db, brand)
+    await _start_and_finish(db, brand, start_image_generation_id=start["id"])
+
+    await generation_history.delete_generation(db, OWNER, brand["id"], start["id"])
+
+    [video] = db.rows("generations")
+    assert (video["kind"], video["status"]) == ("video", "succeeded")
+    assert video["start_image_generation_id"] == start["id"]

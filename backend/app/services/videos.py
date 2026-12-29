@@ -36,6 +36,7 @@ from app.services.error_mapping import VIDEO_ERROR_MESSAGES
 from app.services.errors import LimitReachedError, ValidationError
 from app.services.generations import (
     AGENT_RUNNING_LIMIT,
+    brand_context,
     spawn_background,
     stale_before,
 )
@@ -52,6 +53,7 @@ from app.services.providers.gemini_omni import (
     InputRefusedError,
 )
 from app.services.video_postprocess import first_frame_jpeg, stamp_logo
+from app.services.video_prompt import compose_video_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -357,8 +359,19 @@ def _mime(path: str) -> str:
     return "image/png"
 
 
-def compose_prompt(client: Client, row: dict, brand: dict, *, logo_shown: bool) -> str:
-    return f"{row['prompt']}\n\nOne continuous shot, no cuts."
+def compose_prompt(
+    client: Client, row: dict, brand: dict, *, logo_shown: bool, logo_text_only: bool,
+    from_start_image: bool,
+) -> str:
+    preset = PLATFORM_PRESETS[row["platform_preset"]]
+    return compose_video_prompt(
+        user_prompt=row["prompt"],
+        brand_context=brand_context(client, row["brand_id"], brand["name"]),
+        vertical=preset.height > preset.width,
+        logo_shown=logo_shown,
+        logo_text_only=logo_text_only,
+        from_start_image=from_start_image,
+    )
 
 
 async def _create(client: Client, row: dict, brand: dict, api_key: str) -> str:
@@ -386,16 +399,29 @@ async def _create(client: Client, row: dict, brand: dict, api_key: str) -> str:
 
 
 async def _create_with_logo_fallback(client, row, brand, request: dict, logo) -> str:
+    from_start_image = request["start_image"] is not None
     try:
         return await omni.create(
-            **request, prompt=compose_prompt(client, row, brand, logo_shown=logo is not None), logo=logo
+            **request,
+            prompt=compose_prompt(
+                client, row, brand, logo_shown=logo is not None, logo_text_only=False,
+                from_start_image=from_start_image,
+            ),
+            logo=logo,
         )
     except InputRefusedError:
-        if logo is None or request["start_image"] is None:
+        # Whether Google takes a reference image beside a first frame isn't documented;
+        # if it refuses the pair, the Logo is asked for in words only.
+        if logo is None or not from_start_image:
             raise
         logger.info("video logo refused with a start image, retrying as text generation_id=%s", row["id"])
         return await omni.create(
-            **request, prompt=compose_prompt(client, row, brand, logo_shown=False), logo=None
+            **request,
+            prompt=compose_prompt(
+                client, row, brand, logo_shown=False, logo_text_only=True,
+                from_start_image=from_start_image,
+            ),
+            logo=None,
         )
 
 

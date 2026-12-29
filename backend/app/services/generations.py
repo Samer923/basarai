@@ -106,7 +106,7 @@ def _active_key(client: Client, brand_id: UUID | str, provider: str) -> dict:
     return result.data
 
 
-def _brand_context(client: Client, brand_id: UUID | str, brand_name: str) -> BrandContext | None:
+def brand_context(client: Client, brand_id: UUID | str, brand_name: str) -> BrandContext | None:
     """The Brand Kit answers to compose into the prompt, or None unless the Kit is complete."""
     result = (
         client.table("brand_kits")
@@ -247,7 +247,7 @@ async def _make_image(client: Client, row: dict, brand: dict) -> dict:
     brand_has_logo = bool(brand.get("logo_path"))
     prompt = compose_full_prompt(
         user_prompt=row["prompt"],
-        brand_context=_brand_context(client, brand_id, brand["name"]),
+        brand_context=brand_context(client, brand_id, brand["name"]),
         platform=build_platform_context(
             preset_id=row["platform_preset"],
             width=row["width"],
