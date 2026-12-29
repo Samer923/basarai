@@ -77,23 +77,6 @@ export function videoAccess(
   return gemini.no_video_access_at ? 'no_access' : 'ok'
 }
 
-/** What a video's page knows about its Start Image once looking it up has finished. */
-export type StartImageLookup = 'exists' | 'deleted' | 'unchecked'
-
-/**
- * A failed Start Image lookup means deleted only when no such Generation exists. Any other
- * error (offline, server down) leaves it unchecked, and the page links the image anyway.
- */
-export function startImageLookupFailed(code: string): Exclude<StartImageLookup, 'exists'> {
-  return code === 'GENERATION_NOT_FOUND' ? 'deleted' : 'unchecked'
-}
-
-/** The Start Image line of a video's page, or null when the image exists and is linked instead. */
-export function startImageLine(startImageId: string | null, startImageExists: boolean): string | null {
-  if (!startImageId) return 'None, made from the prompt alone'
-  return startImageExists ? null : 'Made from an image that has since been deleted'
-}
-
 /** Whether a failure links to AI Studio: only where the fix is a Gemini key's video billing or limit. */
 export function showsAiStudioLink(code: string, kind: GenerationKind): boolean {
   if (code === 'VIDEO_NOT_AVAILABLE') return true

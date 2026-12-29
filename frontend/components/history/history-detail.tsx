@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { ArrowLeft, Clapperboard, Loader2 } from 'lucide-react'
 import { apiRequest, ApiError } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import { costLabel, isRunning, startImageLine, startImageLookupFailed, type StartImageLookup } from '@/lib/video'
+import { costLabel, isRunning } from '@/lib/video'
+import { startImageLine, startImageStateFromError, type StartImageState } from '@/lib/start-images'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { HistoryDownloadButton } from './history-download-button'
@@ -138,19 +139,17 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         {isVideo && (
           <div>
             <h3 className="text-[13px] font-medium text-muted-foreground">Start Image</h3>
-            {detail.start_image_generation_id && (startImage === 'exists' || startImage === 'unchecked') ? (
+            {startImage === 'linked' ? (
               <Link
                 href={`/${brandId}/history/${detail.start_image_generation_id}`}
                 className="mt-1 inline-block text-[14px] text-brand underline underline-offset-2"
               >
                 The image this video starts from
               </Link>
-            ) : !detail.start_image_generation_id || startImage === 'deleted' ? (
-              <p className="mt-1 text-[14px]">
-                {startImageLine(detail.start_image_generation_id, false)}
-              </p>
-            ) : (
+            ) : startImage === 'loading' ? (
               <p className="mt-1 text-[14px] text-muted-foreground">…</p>
+            ) : (
+              <p className="mt-1 text-[14px]">{startImageLine(startImage)}</p>
             )}
           </div>
         )}
@@ -205,23 +204,23 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
   )
 }
 
-/** Looks up a video's Start Image; null while looking, or when the video has none. */
-function useStartImageLookup(brandId: string, startImageId: string | null): StartImageLookup | null {
-  const [lookup, setLookup] = useState<StartImageLookup | null>(null)
+/** A video's Start Image as the page shows it: none, still looking, linked or deleted. */
+function useStartImageLookup(brandId: string, startImageId: string | null): StartImageState {
+  const [state, setState] = useState<StartImageState>(startImageId ? 'loading' : 'none')
   useEffect(() => {
-    setLookup(null)
+    setState(startImageId ? 'loading' : 'none')
     if (!startImageId) return
     let cancelled = false
     apiRequest(`/brands/${brandId}/generations/${startImageId}`)
-      .then(() => !cancelled && setLookup('exists'))
+      .then(() => !cancelled && setState('linked'))
       .catch((err) => {
-        if (!cancelled) setLookup(startImageLookupFailed(err instanceof ApiError ? err.code : 'UNKNOWN'))
+        if (!cancelled) setState(startImageStateFromError(err instanceof ApiError ? err.code : 'UNKNOWN'))
       })
     return () => {
       cancelled = true
     }
   }, [brandId, startImageId])
-  return lookup
+  return state
 }
 
 function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

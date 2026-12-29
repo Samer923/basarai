@@ -75,3 +75,21 @@ export function stripWithFailure(strip: StartImageStrip): StartImageStrip {
 export function stripHasMore(strip: StartImageStrip): boolean {
   return strip.cursor !== null || strip.failed
 }
+
+/** What a video's page shows for its Start Image: the one state it switches on. */
+export type StartImageState = 'none' | 'loading' | 'linked' | 'deleted'
+
+/**
+ * A failed lookup means the Start Image was deleted only when no such Generation exists.
+ * Any other error (offline, server down) still links the image.
+ */
+export function startImageStateFromError(code: string): Extract<StartImageState, 'deleted' | 'linked'> {
+  return code === 'GENERATION_NOT_FOUND' ? 'deleted' : 'linked'
+}
+
+/** The Start Image line of a video's page, or null when the page links the image instead. */
+export function startImageLine(state: StartImageState): string | null {
+  if (state === 'none') return 'None, made from the prompt alone'
+  if (state === 'deleted') return 'Made from an image that has since been deleted'
+  return null
+}

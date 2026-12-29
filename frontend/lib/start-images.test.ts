@@ -7,6 +7,8 @@ import {
   startImageCropWarning,
   stripHasMore,
   stripWithFailure,
+  startImageLine,
+  startImageStateFromError,
   stripWithPage,
 } from './start-images'
 
@@ -118,5 +120,29 @@ describe('a prompt excerpt', () => {
 
     expect(excerpt).toHaveLength(120)
     expect(excerpt.endsWith('…')).toBe(true)
+  })
+})
+
+describe('the Start Image line on a video page', () => {
+  it('says a video was made from the prompt alone', () => {
+    expect(startImageLine('none')).toBe('None, made from the prompt alone')
+  })
+
+  it('says when the Start Image has since been deleted', () => {
+    expect(startImageLine('deleted')).toBe('Made from an image that has since been deleted')
+  })
+
+  it('has no line to show while looking, or when the image is linked instead', () => {
+    expect(startImageLine('loading')).toBeNull()
+    expect(startImageLine('linked')).toBeNull()
+  })
+
+  it('knows the Start Image is deleted when the lookup finds no such Generation', () => {
+    expect(startImageStateFromError('GENERATION_NOT_FOUND')).toBe('deleted')
+  })
+
+  it('still links the Start Image when the lookup fails for any other reason', () => {
+    expect(startImageStateFromError('UNKNOWN')).toBe('linked')
+    expect(startImageStateFromError('UNAUTHORIZED')).toBe('linked')
   })
 })

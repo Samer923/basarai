@@ -8,8 +8,6 @@ import {
   isRunning,
   makeVideoLabel,
   showsAiStudioLink,
-  startImageLine,
-  startImageLookupFailed,
   videoAccess,
   videoMetaLine,
 } from './video'
@@ -87,28 +85,6 @@ describe('video access on the Brand Gemini key', () => {
   })
 })
 
-describe('the Start Image line on a video page', () => {
-  it('says a video was made from the prompt alone', () => {
-    expect(startImageLine(null, false)).toBe('None, made from the prompt alone')
-  })
-
-  it('says when the Start Image has since been deleted', () => {
-    expect(startImageLine('img-1', false)).toBe('Made from an image that has since been deleted')
-  })
-
-  it('links the Start Image while it exists', () => {
-    expect(startImageLine('img-1', true)).toBeNull()
-  })
-
-  it('knows the Start Image is deleted when the lookup finds no such Generation', () => {
-    expect(startImageLookupFailed('GENERATION_NOT_FOUND')).toBe('deleted')
-  })
-
-  it('still links the Start Image when the lookup fails for any other reason', () => {
-    expect(startImageLookupFailed('UNKNOWN')).toBe('unchecked')
-    expect(startImageLookupFailed('UNAUTHORIZED')).toBe('unchecked')
-  })
-})
 
 describe('the AI Studio link on a failure', () => {
   it('goes with a Gemini key that has no video access', () => {
