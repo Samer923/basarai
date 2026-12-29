@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError } from '@/lib/api'
-import { pollVideo } from '@/lib/video'
+import { pollVideo } from '@/lib/poll-video'
 import type { GenerationResponse, VideoRequest } from '@/types'
 
 export type VideoState =
@@ -47,7 +47,6 @@ export function useVideoGeneration(brandId: string) {
         setState({ status: 'running', video, startedAt })
         stop.current = pollVideo<GenerationResponse>({
           fetchVideo: () => apiRequest<GenerationResponse>(`/brands/${brandId}/generations/${video.id}`),
-          isGone: (err) => err instanceof ApiError && err.code === 'GENERATION_NOT_FOUND',
           onRunning: (latest) => setState({ status: 'running', video: latest, startedAt }),
           onDone: (latest) => setState({ status: 'done', video: latest }),
           onGone: (err) => setState({ status: 'error', ...failure(err) }),
