@@ -489,6 +489,21 @@ async def test_a_video_never_sent_before_a_restart_is_interrupted_after_300_seco
 
 
 @pytest.mark.asyncio
+async def test_a_processing_video_with_no_sent_at_is_swept_like_the_read_path_ends_it(
+    db, brand, omni, ffmpeg, clock
+):
+    # The 300 s count starts at sent_at, else created_at (migration 00022's COALESCE), so
+    # the startup sweep and reading the Generation agree on a processing row without one.
+    lost = (clock.now() - timedelta(seconds=301)).isoformat()
+    _seed_running(db, brand, created_at=lost, sent_at=None)
+
+    videos.resume_video_generations(db)
+
+    [stored] = db.rows("generations")
+    assert (stored["status"], stored["error_code"]) == ("failed", "INTERRUPTED")
+
+
+@pytest.mark.asyncio
 async def test_a_restart_during_the_copy_resumes_the_copy(db, brand, omni, ffmpeg, clock):
     omni.script = Script(polls_until_done=1, download_failures=1)
     _seed_sent(db, brand, clock)

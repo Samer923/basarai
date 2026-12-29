@@ -167,8 +167,10 @@ def _sortable(value):
 
 _COMPARE = {
     "eq": lambda a, b: a == b,
-    "lt": lambda a, b: a < b,
-    "gt": lambda a, b: a > b,
+    # A NULL compares to nothing in Postgres, so a row without the column never matches.
+    "lt": lambda a, b: a is not None and a < b,
+    "gt": lambda a, b: a is not None and a > b,
+    "is": lambda a, b: a is None if b == "null" else a == b,
 }
 
 

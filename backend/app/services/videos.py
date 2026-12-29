@@ -17,7 +17,7 @@ the Omni client and the ffmpeg steps are module attributes the tests replace.
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from supabase import Client
@@ -32,7 +32,7 @@ from app.models.generation import (
     VideoRequest,
 )
 from app.services.brands import get_owned_brand_row
-from app.services.error_mapping import VIDEO_ERROR_MESSAGES
+from app.services.error_mapping import video_error_code, video_error_message
 from app.services.errors import LimitReachedError, ValidationError
 from app.services.generations import (
     AGENT_RUNNING_LIMIT,
@@ -52,6 +52,7 @@ from app.services.providers.gemini_omni import (
     InlineImage,
     InputRefusedError,
 )
+from app.services.video_limits import CREATE_TIME_LIMIT, VIDEO_TIME_LIMIT
 from app.services.video_postprocess import first_frame_jpeg, stamp_logo
 from app.services.video_prompt import compose_video_prompt
 
@@ -66,15 +67,6 @@ def now() -> datetime:
 
 sleep = asyncio.sleep
 
-# Google takes seconds to accept a prompt, and up to minutes when an image comes with it.
-CREATE_TIME_LIMIT = timedelta(seconds=240)
-# The TIMEOUT wording for a create call past CREATE_TIME_LIMIT: the 10-minute
-# wording would say Google was making a video it never started.
-CREATE_TIMEOUT_MESSAGE = (
-    "Google didn't accept this video within 4 minutes, so Basar stopped waiting. Try again."
-)
-# From sending: past this Basar cancels the interaction and the video fails.
-VIDEO_TIME_LIMIT = timedelta(minutes=10)
 POLL_SECONDS = 10
 COPY_ATTEMPTS = 3
 COPY_BACKOFF_SECONDS = (5, 15)
@@ -305,29 +297,25 @@ def _update_if(client: Client, generation_id: str, values: dict, statuses: tuple
     return updated.data[0] if updated.data else None
 
 
-class CreateTimeoutError(ProviderError):
+def _create_timeout() -> ProviderError:
     """Google didn't return an interaction id within ``CREATE_TIME_LIMIT``."""
-
-    def __init__(self):
-        super().__init__("TIMEOUT", CREATE_TIMEOUT_MESSAGE)
+    return ProviderError("CREATE_TIMEOUT", video_error_message("CREATE_TIMEOUT"))
 
 
-def fail_video(
-    client: Client, generation_id: str, code: str, key_id: str | None = None,
-    message: str | None = None,
-) -> None:
-    """Record a running video as failed with ``code``; a VIDEO_NOT_AVAILABLE flags its key.
+def fail_video(client: Client, generation_id: str, reason: str, key_id: str | None = None) -> None:
+    """Record a running video as failed for ``reason``; a VIDEO_NOT_AVAILABLE flags its key.
 
-    ``message`` replaces the code's usual video wording.
+    ``reason`` is the wording's key in VIDEO_ERROR_MESSAGES; the code stored on the
+    Generation is ``video_error_code(reason)``, which is usually the reason itself.
     """
+    code = video_error_code(reason)
     failed = _update_if(
         client,
         generation_id,
         {
             "status": GenerationStatusEnum.failed.value,
             "error_code": code,
-            "error_message": message
-            or VIDEO_ERROR_MESSAGES.get(code, VIDEO_ERROR_MESSAGES["PROVIDER_SERVER_ERROR"]),
+            "error_message": video_error_message(reason),
             "completed_at": _iso(now()),
         },
         _RUNNING,
@@ -410,10 +398,10 @@ async def _create(client: Client, row: dict, brand: dict, api_key: str) -> str:
             timeout=CREATE_TIME_LIMIT.total_seconds(),
         )
     except TimeoutError as exc:
-        raise CreateTimeoutError from exc
+        raise _create_timeout() from exc
     if now() - begun > CREATE_TIME_LIMIT:
         await _cancel_quietly(api_key, interaction_id)
-        raise CreateTimeoutError
+        raise _create_timeout()
     return interaction_id
 
 
@@ -468,9 +456,6 @@ async def run_video(client: Client, generation_id: UUID | str) -> None:
         api_key = read_secret(key["vault_secret_id"])
         try:
             interaction_id = await _create(client, row, brand, api_key)
-        except CreateTimeoutError as e:
-            fail_video(client, generation_id, e.code, message=e.user_message)
-            return
         except ProviderError as e:
             fail_video(client, generation_id, e.code, key["id"])
             return

@@ -22,7 +22,7 @@ from typing import Literal
 import httpx
 
 from app.config import settings
-from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
+from app.services.error_mapping import classify_provider_error, video_error_message
 from app.services.providers.base import ProviderError
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ class InputRefusedError(ProviderError):
 
 
 def video_error(code: str) -> ProviderError:
-    return ProviderError(code, VIDEO_ERROR_MESSAGES.get(code, VIDEO_ERROR_MESSAGES["PROVIDER_SERVER_ERROR"]))
+    return ProviderError(code, video_error_message(code))
 
 
 class GeminiOmni:
