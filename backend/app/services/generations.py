@@ -437,14 +437,20 @@ async def drain_background_runs() -> None:
         await asyncio.gather(*_background_runs, return_exceptions=True)
 
 
-# A video still unsent this long after it was created was lost in a restart before
-# Google accepted it: the create call alone may take up to 240 s.
+# A video without an interaction id this long after it was sent was lost in a restart
+# before Google accepted it: the create call alone may take up to 240 s. A pending one
+# (lost before it was even sent) has no ``sent_at`` and counts from creation.
 UNSENT_AFTER = timedelta(seconds=300)
 
 
 def unsent_before(now: datetime | None = None) -> datetime:
-    """Running videos without an interaction id created before this instant were lost."""
+    """Running videos without an interaction id sent before this instant were lost."""
     return (now or datetime.now(UTC)) - UNSENT_AFTER
+
+
+def _unsent_since(row: dict) -> datetime:
+    """When a running video's 300 s count started: when it was sent, else when it was made."""
+    return as_datetime(row.get("sent_at") or row["created_at"])
 
 
 def _unsent_failure() -> dict:
@@ -458,19 +464,27 @@ def _unsent_failure() -> dict:
 
 def fail_unsent_videos(client: Client, now: datetime, brand_id: UUID | str | None = None) -> None:
     """Record running videos Google never accepted, past ``UNSENT_AFTER``, as INTERRUPTED."""
-    query = (
-        client.table("generations")
-        .update(_unsent_failure())
-        .eq("kind", GenerationKindEnum.video.value)
-        .in_("status", list(_RUNNING_STATUSES))
-        .is_("provider_request_id", "null")
-        .lt("created_at", unsent_before(now).isoformat())
+    cutoff = unsent_before(now).isoformat()
+    # Sent videos count from sent_at; pending ones were never sent and count from created_at.
+    by_status = (
+        (GenerationStatusEnum.processing.value, "sent_at"),
+        (GenerationStatusEnum.pending.value, "created_at"),
     )
-    if brand_id is not None:
-        query = query.eq("brand_id", str(brand_id))
-    updated = query.execute()
-    if updated.data:
-        logger.info("videos interrupted count=%d", len(updated.data))
+    interrupted = 0
+    for status, since in by_status:
+        query = (
+            client.table("generations")
+            .update(_unsent_failure())
+            .eq("kind", GenerationKindEnum.video.value)
+            .eq("status", status)
+            .is_("provider_request_id", "null")
+            .lt(since, cutoff)
+        )
+        if brand_id is not None:
+            query = query.eq("brand_id", str(brand_id))
+        interrupted += len(query.execute().data or [])
+    if interrupted:
+        logger.info("videos interrupted count=%d", interrupted)
 
 
 def stale_before(now: datetime | None = None) -> datetime:
@@ -492,7 +506,7 @@ def _is_stale(row: dict) -> bool:
         return False
     if row.get("kind") == GenerationKindEnum.video.value:
         # A video Google has accepted is followed by its run, never ended by age alone.
-        return not row.get("provider_request_id") and as_datetime(row["created_at"]) < unsent_before()
+        return not row.get("provider_request_id") and _unsent_since(row) < unsent_before()
     return as_datetime(row["created_at"]) < stale_before()
 
 
