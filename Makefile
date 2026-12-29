@@ -1,7 +1,8 @@
 SHELL := /bin/bash
 
 .PHONY: build up down logs restart shell health clean dev dev-backend dev-frontend \
-        check check-backend check-frontend lint test test-backend test-frontend install-dev
+        check check-backend check-frontend lint test test-backend test-frontend test-e2e \
+        install-dev
 
 IMAGE_NAME ?= basarai
 CONTAINER_NAME ?= basarai-app
@@ -113,3 +114,9 @@ test-backend:
 
 test-frontend:
 	cd frontend && npm test
+
+# End-to-end tests: a real browser against the real app, signed in as the Clerk
+# test user. Kept out of `make test` because it needs a browser and live
+# credentials, which CI and the pre-commit hook do not have. See AGENTS.md.
+test-e2e:
+	cd frontend && npm run test:e2e

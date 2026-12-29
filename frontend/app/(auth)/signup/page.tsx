@@ -7,6 +7,7 @@ import { ArrowLeft, Check, ImagePlus, KeyRound, Palette } from 'lucide-react'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
 import { useSignUp } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
+import { enterApp } from '@/lib/enter-app'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -70,9 +71,7 @@ export default function SignUpPage() {
         attempt.status === 'complete' &&
         attempt.createdSessionId
       ) {
-        await setActive({ session: attempt.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await enterApp(setActive, router, attempt.createdSessionId)
       }
     } catch (err) {
       setSuccess(false)

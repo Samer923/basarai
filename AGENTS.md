@@ -46,3 +46,46 @@ Supabase deprecated legacy key names. This project uses the NEW naming:
 
 - CodeRabbit is configured for PR reviews — expect automated review comments on PRs
 - Address CodeRabbit feedback in dedicated fix commits (e.g., `fix: address CodeRabbit review feedback`)
+
+## User-visible changes
+
+A change a user can see in Basar (a page, component, style, copy, flow, or a
+backend change that alters what the UI shows) is done only when you have tried
+it yourself. Tests and type checks prove the code; the recording proves the
+change.
+
+1. Open Basar through the `e2e` MCP server (see End-to-end tests), sign in as
+   the test user, and use the change the way a user would.
+2. Record that walk with `start_recording` / `stop_recording`. Start after
+   sign-in and keep API keys off screen: videos are not masked. The file lands
+   in `frontend/.e2e/videos/` (gitignored).
+3. Put the video in the PR description. GitHub accepts videos only through its
+   web editor, so `gh` cannot attach one: upload it in a browser signed in to
+   GitHub. Without one, list the video's path under "What it cannot do yet" and
+   tell the user the PR still needs it.
+
+## End-to-end tests
+
+[e2e](https://e2e.com) drives the real app in a browser. It lives in `frontend/`:
+`e2e.config.ts` and `tests/*.e2e.ts`. Read `frontend/.agents/skills/e2e/SKILL.md`
+before writing, running or debugging one.
+
+- `make test-e2e`. Deliberately outside `make test` and `make check`: it needs a
+  browser and a live Clerk user, so CI and the pre-commit hook would fail on a
+  check they cannot fix.
+- The runner starts `next dev` itself (no backend, so `/api` calls fail), or
+  reuses one already on port 3000. For the whole app, run `make up` and set
+  `E2E_APP_URL=http://localhost:3001`.
+- Sign-in uses a Clerk user that exists only for tests. Put
+  `E2E_USER_TESTUSER_USERNAME` and `E2E_USER_TESTUSER_PASSWORD` in
+  `frontend/.env.local` — `e2e.config.ts` loads that file, because the runner
+  reads no env file of its own.
+- The test user's email must contain `+clerk_test` (`scripts/setup-e2e-test-user.sh`
+  sets it up). Clerk asks every new browser for an emailed code after the
+  password; for a `+clerk_test` address it sends none and accepts `424242`,
+  which the login test types.
+- `agent.act` and `agent.assert` call a model and need `AI_GATEWAY_API_KEY`.
+  Locator tests and the `e2e mcp` server (which drives the app live for an
+  agent) need none.
+- On a fresh machine: `npx @e2e-dev/web install chromium`.
+- `npx e2e telemetry disable` turns off the CLI's anonymous usage pings.

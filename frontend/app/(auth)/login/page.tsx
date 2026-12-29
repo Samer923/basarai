@@ -7,6 +7,7 @@ import { Check, Eye, EyeOff, ImagePlus, KeyRound, Palette } from 'lucide-react'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
 import { useSignIn } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
+import { enterApp } from '@/lib/enter-app'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -64,9 +65,7 @@ export default function LoginPage() {
         strategy: 'password',
       })
       if (result.status === 'complete' && result.createdSessionId) {
-        await setActive({ session: result.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await enterApp(setActive, router, result.createdSessionId)
         return
       }
       if (result.status === 'needs_second_factor' || result.status === 'needs_client_trust') {
@@ -101,9 +100,7 @@ export default function LoginPage() {
     try {
       const result = await signIn.attemptSecondFactor({ strategy: 'email_code', code })
       if (result.status === 'complete' && result.createdSessionId) {
-        await setActive({ session: result.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await enterApp(setActive, router, result.createdSessionId)
         return
       }
       setError('Unable to complete sign-in. Please try again.')
@@ -149,9 +146,7 @@ export default function LoginPage() {
         attempt.status === 'complete' &&
         attempt.createdSessionId
       ) {
-        await setActive({ session: attempt.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await enterApp(setActive, router, attempt.createdSessionId)
         return
       }
 
