@@ -123,6 +123,11 @@ async def test_a_bad_request_is_an_input_refusal_so_the_logo_can_be_dropped():
         ({"id": "v1", "status": "completed"}, "completed", None),
         ({"id": "v1", "status": "failed", "errors": [{"code": "RESOURCE_EXHAUSTED", "message": "spend"}]},
          "failed", "RATE_LIMITED"),
+        # Spec #30: a failed interaction with RESOURCE_EXHAUSTED is RATE_LIMITED, whatever it says;
+        # only a refused create (HTTP 429) with "limit: 0" means the key has no video access.
+        ({"id": "v1", "status": "failed",
+          "errors": [{"code": "RESOURCE_EXHAUSTED", "message": "Quota exceeded, limit: 0"}]},
+         "failed", "RATE_LIMITED"),
         ({"id": "v1", "status": "failed", "errors": [{"code": "safety", "message": "x"}]},
          "failed", "CONTENT_POLICY"),
         ({"id": "v1", "status": "cancelled"}, "failed", "PROVIDER_SERVER_ERROR"),
