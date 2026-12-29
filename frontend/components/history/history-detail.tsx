@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Clapperboard, Loader2 } from 'lucide-react'
+import { apiRequest, ApiError } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { costLabel, isRunning, startImageLine } from '@/lib/video'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { HistoryDownloadButton } from './history-download-button'
@@ -27,8 +29,11 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [imageUnavailable, setImageUnavailable] = useState(false)
-  const showImage = Boolean(detail.image_url) && !imageUnavailable
-  const shouldShowUnavailable = detail.status === 'succeeded' && !showImage
+  const isVideo = detail.kind === 'video'
+  const running = isRunning(detail.status)
+  const showImage = !isVideo && Boolean(detail.image_url) && !imageUnavailable
+  const shouldShowUnavailable = !isVideo && detail.status === 'succeeded' && !showImage
+  const startImageExists = useStartImageExists(brandId, isVideo ? detail.start_image_generation_id : null)
 
   useEffect(() => {
     setImageUnavailable(false)
@@ -68,6 +73,28 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         </div>
       )}
 
+      {isVideo && detail.video_url && (
+        <div className="mx-auto overflow-hidden rounded-xl border border-[rgba(15,23,42,.10)] bg-black shadow-art"
+          style={{ aspectRatio: `${detail.width} / ${detail.height}`, width: detail.height > detail.width ? 'min(100%, 380px)' : '100%' }}
+        >
+          <video
+            src={detail.video_url}
+            poster={detail.poster_url ?? undefined}
+            aria-label={detail.prompt}
+            className="h-full w-full"
+            controls
+            playsInline
+          />
+        </div>
+      )}
+
+      {isVideo && running && (
+        <Notice variant="info" className="flex items-center gap-2">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+          This video is still being made. Deleting it asks Google to stop it.
+        </Notice>
+      )}
+
       {shouldShowUnavailable && (
         <div className="flex min-h-64 items-center justify-center rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
           Image unavailable. The saved metadata is still here, but the stored image could not be loaded.
@@ -93,13 +120,43 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Meta label="Model" value={detail.model} />
-          <Meta label="Dimensions" value={`${detail.width} × ${detail.height}`} mono />
+          <Meta label={isVideo ? 'Size' : 'Dimensions'} value={`${detail.width} × ${detail.height}`} mono />
+          {isVideo && detail.length_seconds && (
+            <Meta label="Length" value={`${detail.length_seconds} s`} />
+          )}
+          {isVideo && detail.cost_estimate_usd != null && (
+            <Meta label="Cost Estimate" value={`${costLabel(detail.cost_estimate_usd)} on your Gemini bill`} />
+          )}
           <Meta label="Logo mode" value={detail.logo_mode.replace('_', ' ')} />
           <Meta label="Created" value={new Date(detail.created_at).toLocaleString()} />
           {detail.completed_at && (
             <Meta label="Completed" value={new Date(detail.completed_at).toLocaleString()} />
           )}
         </div>
+
+        {isVideo && (
+          <div>
+            <h3 className="text-[13px] font-medium text-muted-foreground">Start Image</h3>
+            {detail.start_image_generation_id && startImageExists ? (
+              <Link
+                href={`/${brandId}/history/${detail.start_image_generation_id}`}
+                className="mt-1 inline-block text-[14px] text-brand underline underline-offset-2"
+              >
+                The image this video starts from
+              </Link>
+            ) : !detail.start_image_generation_id || startImageExists === false ? (
+              <p className="mt-1 text-[14px]">
+                {startImageLine(detail.start_image_generation_id, false)}
+              </p>
+            ) : (
+              <p className="mt-1 text-[14px] text-muted-foreground">…</p>
+            )}
+          </div>
+        )}
+
+        {detail.warnings.length > 0 && (
+          <p className="text-[13px] text-muted-foreground">{detail.warnings.join(' ')}</p>
+        )}
 
         {detail.status === 'failed' && detail.error_code && (
           <Notice variant="danger">{detail.error_message ?? detail.error_code}</Notice>
@@ -108,10 +165,19 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
 
       <div className="flex items-start gap-3">
         <HistoryDownloadButton
-          imageUrl={detail.image_url}
+          imageUrl={isVideo ? detail.video_url : detail.image_url}
           downloadFilename={detail.download_filename}
           disabled={imageUnavailable}
+          label={isVideo ? 'Download MP4' : 'Download'}
         />
+        {!isVideo && detail.status === 'succeeded' && (
+          <Button asChild variant="secondary">
+            <Link href={`/${brandId}?mode=video&start=${detail.id}`} className="no-underline">
+              <Clapperboard className="h-4 w-4" />
+              Make a video from this
+            </Link>
+          </Button>
+        )}
         <Button
           type="button"
           variant="outline"
@@ -131,6 +197,24 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
       />
     </div>
   )
+}
+
+/** Whether a video's Start Image still exists; null while unknown or when there is none. */
+function useStartImageExists(brandId: string, startImageId: string | null): boolean | null {
+  const [exists, setExists] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!startImageId) return
+    let cancelled = false
+    apiRequest(`/brands/${brandId}/generations/${startImageId}`)
+      .then(() => !cancelled && setExists(true))
+      .catch((err) => {
+        if (!cancelled && err instanceof ApiError && err.code === 'GENERATION_NOT_FOUND') setExists(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [brandId, startImageId])
+  return exists
 }
 
 function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

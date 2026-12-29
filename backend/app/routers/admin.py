@@ -8,9 +8,12 @@ from app.models.admin import (
     AdminBrandListItem,
     AdminBrandsPage,
     AdminStatsResponse,
+    FailureCount,
+    GenerationKindBreakdown,
     GenerationProviderBreakdown,
     GenerationStatusBreakdown,
 )
+from app.services.presets import video_cost_estimate_usd
 
 router = APIRouter(
     prefix="/admin",
@@ -45,6 +48,15 @@ def _brands_range(page: int, per_page: int) -> tuple[int, int]:
     return start, end
 
 
+def _video_spend_usd(succeeded_by_length: dict) -> float:
+    return float(
+        sum(
+            video_cost_estimate_usd(int(seconds)) * count
+            for seconds, count in (succeeded_by_length or {}).items()
+        )
+    )
+
+
 def _to_stats_response(row: dict) -> AdminStatsResponse:
     return AdminStatsResponse(
         total_accounts=row["total_accounts"],
@@ -64,6 +76,14 @@ def _to_stats_response(row: dict) -> AdminStatsResponse:
         generations_last_30d=row["generations_last_30d"],
         brand_kits_complete=row["brand_kits_complete"],
         active_provider_keys=row["active_provider_keys"],
+        generations_by_kind=GenerationKindBreakdown(
+            image=row["generations_image"], video=row["generations_video"]
+        ),
+        video_spend_last_30d_usd=_video_spend_usd(row["videos_succeeded_last_30d_by_length"]),
+        failures_last_30d=[FailureCount(**f) for f in row["failures_last_30d"] or []],
+        video_seconds_p50=row["video_seconds_p50"],
+        video_seconds_p90=row["video_seconds_p90"],
+        gemini_keys_without_video_access=row["gemini_keys_without_video_access"],
     )
 
 

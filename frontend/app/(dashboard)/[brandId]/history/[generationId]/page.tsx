@@ -1,12 +1,13 @@
 'use client'
 
-import { use, useCallback } from 'react'
+import { use, useCallback, useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useGenerationDetail } from '@/hooks/use-generation-detail'
 import { useDeleteGeneration } from '@/hooks/use-delete-generation'
 import { HistoryDetail } from '@/components/history/history-detail'
 import { Loader2 } from 'lucide-react'
+import { isRunning, VIDEO_POLL_MS } from '@/lib/video'
 
 interface GenerationDetailPageProps {
   params: Promise<{ brandId: string; generationId: string }>
@@ -18,7 +19,14 @@ export default function GenerationDetailPage({ params }: GenerationDetailPagePro
   const searchParams = useSearchParams()
   const backSearch = searchParams.toString() || undefined
 
-  const { detail, loading, error, notFound } = useGenerationDetail(brandId, generationId)
+  const { detail, loading, error, notFound, refresh } = useGenerationDetail(brandId, generationId)
+  const running = detail ? isRunning(detail.status) : false
+
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(refresh, VIDEO_POLL_MS)
+    return () => clearInterval(timer)
+  }, [running, refresh])
   const { deleteGeneration } = useDeleteGeneration(brandId)
 
   const handleDelete = useCallback(

@@ -66,7 +66,7 @@ export function HistoryList({
         <p className="text-muted-foreground">
           {filtered
             ? 'No history items match the selected filters.'
-            : 'No generation history yet. Create your first image on Generate.'}
+            : 'No generation history yet. Make your first image or video on Generate.'}
         </p>
         {loadMore}
       </div>
@@ -75,7 +75,7 @@ export function HistoryList({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-[11px]">
+      <div className="flex flex-wrap gap-[11px]">
         {items.map((item) => (
           <HistoryCard key={item.id} item={item} brandId={brandId} search={search} onDelete={onDelete} />
         ))}

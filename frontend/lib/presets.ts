@@ -1,4 +1,4 @@
-import type { GenerationKind, ImagePreset, PlatformPreset } from '@/types'
+import type { GenerationKind, ImagePreset, PlatformPreset } from '../types'
 
 export interface PresetInfo {
   width: number

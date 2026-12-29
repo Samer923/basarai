@@ -2,6 +2,7 @@
 
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { PLATFORM_PRESETS, PRESETS_BY_PLATFORM } from '@/lib/presets'
+import { VIDEO_PRESET_ROWS } from '@/lib/video'
 import type { PlatformPreset } from '@/types'
 
 interface HistoryFiltersProps {
@@ -63,6 +64,15 @@ export function HistoryFilters({
             {presets.map((id) => (
               <option key={id} value={id}>
                 {PLATFORM_PRESETS[id as PlatformPreset].label}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+        {VIDEO_PRESET_ROWS.map((row) => (
+          <optgroup key={row.label} label={`Video · ${row.label}`}>
+            {row.presets.map((id) => (
+              <option key={id} value={id}>
+                {PLATFORM_PRESETS[id].label}
               </option>
             ))}
           </optgroup>
