@@ -249,3 +249,30 @@ def test_delete_logo_of_another_users_brand_is_not_found_and_keeps_it(db):
 
     assert exc.value.code == "BRAND_NOT_FOUND"
     assert _stored(db, f"brands/{created.id}/logo.png") is not None
+
+
+def test_brand_overview_reports_kit_status_and_active_provider_keys(db):
+    with_key = brands.create_brand(db, OWNER, "Coffee Co")
+    without_key = brands.create_brand(db, OWNER, "Tea Co")
+    db.seed("brand_kits", brand_id=with_key.id, status="complete")
+    db.seed("provider_keys", brand_id=with_key.id, provider="openai", is_active=True)
+    db.seed("provider_keys", brand_id=with_key.id, provider="gemini", is_active=False)
+    db.seed("provider_keys", brand_id=without_key.id, provider="gemini", is_active=False)
+
+    overview = {b.name: b for b in brands.list_brand_overviews(db, OWNER)}
+
+    assert overview["Coffee Co"].id == with_key.id
+    assert overview["Coffee Co"].kit_status == "complete"
+    assert overview["Coffee Co"].has_active_provider_key is True
+    assert overview["Coffee Co"].active_providers == ["openai"]
+    assert overview["Tea Co"].kit_status == "not_started"
+    assert overview["Tea Co"].has_active_provider_key is False
+    assert overview["Tea Co"].active_providers == []
+
+
+def test_brand_overview_lists_only_the_users_own_brands(db):
+    brands.create_brand(db, OWNER, "Coffee Co")
+    brands.create_brand(db, STRANGER, "Stranger Co")
+
+    assert [b.name for b in brands.list_brand_overviews(db, OWNER)] == ["Coffee Co"]
+    assert brands.list_brand_overviews(db, "user-without-brands") == []

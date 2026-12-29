@@ -30,7 +30,7 @@ def patch_jwks(monkeypatch, private_key):
         key = private_key.public_key()
 
     monkeypatch.setattr(
-        auth_mod._jwks_client,
+        auth_mod.jwks_client,
         "get_signing_key_from_jwt",
         lambda _token: FakeSigningKey(),
     )
@@ -168,7 +168,7 @@ def test_supabase_shaped_es256_token_returns_401(monkeypatch):
         key = es_key.public_key()
 
     monkeypatch.setattr(
-        auth_mod._jwks_client,
+        auth_mod.jwks_client,
         "get_signing_key_from_jwt",
         lambda _token: FakeSigningKey(),
     )
@@ -191,7 +191,7 @@ def test_jwks_unreachable_returns_5xx_not_401(monkeypatch, private_key):
         raise PyJWKClientConnectionError("unable to fetch JWKS")
 
     monkeypatch.setattr(
-        auth_mod._jwks_client,
+        auth_mod.jwks_client,
         "get_signing_key_from_jwt",
         boom,
     )
@@ -259,7 +259,7 @@ def test_unknown_kid_returns_401_not_503(monkeypatch, private_key):
         raise PyJWKClientError('Unable to find a signing key that matches: "kid"')
 
     monkeypatch.setattr(
-        auth_mod._jwks_client, "get_signing_key_from_jwt", raise_lookup
+        auth_mod.jwks_client, "get_signing_key_from_jwt", raise_lookup
     )
     with pytest.raises(HTTPException) as exc:
         _call(make_token(private_key))

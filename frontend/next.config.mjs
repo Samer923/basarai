@@ -29,6 +29,15 @@ const nextConfig = {
           source: '/api/:path*',
           destination: 'http://127.0.0.1:8000/:path*',
         },
+        {
+          // Remote MCP server for Agents (backend app/mcp), at the same paths.
+          source: '/mcp',
+          destination: 'http://127.0.0.1:8000/mcp',
+        },
+        {
+          source: '/.well-known/oauth-protected-resource/:path*',
+          destination: 'http://127.0.0.1:8000/.well-known/oauth-protected-resource/:path*',
+        },
       ],
     };
   },

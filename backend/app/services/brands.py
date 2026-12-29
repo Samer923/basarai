@@ -15,7 +15,12 @@ from supabase import Client
 
 from app.config import settings
 from app.core.vault import delete_secret
-from app.models.brand import BrandListItem, BrandResponse, validate_brand_name
+from app.models.brand import (
+    BrandListItem,
+    BrandOverview,
+    BrandResponse,
+    validate_brand_name,
+)
 from app.models.kit import KitStatusEnum
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
@@ -142,6 +147,32 @@ def list_brands(client: Client, user_id: str) -> list[BrandListItem]:
             **_brand_fields(row, kit_statuses.get(row["id"], KitStatusEnum.not_started.value))
         )
         for row in rows
+    ]
+
+
+def list_brand_overviews(client: Client, user_id: str) -> list[BrandOverview]:
+    """The User's Brands, newest first, with which providers each has an active Provider Key for."""
+    items = list_brands(client, user_id)
+    active: dict[str, set[str]] = {}
+    if items:
+        key_result = (
+            client.table("provider_keys")
+            .select("brand_id, provider")
+            .in_("brand_id", [item.id for item in items])
+            .eq("is_active", True)
+            .execute()
+        )
+        for key in key_result.data or []:
+            active.setdefault(key["brand_id"], set()).add(key["provider"])
+    return [
+        BrandOverview(
+            id=item.id,
+            name=item.name,
+            kit_status=item.kit_status,
+            has_active_provider_key=bool(active.get(item.id)),
+            active_providers=sorted(active.get(item.id, ())),
+        )
+        for item in items
     ]
 
 
