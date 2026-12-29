@@ -43,10 +43,7 @@ def gemini_generate(
         inline = getattr(part, "inline_data", None)
         if inline is not None and getattr(inline, "data", None):
             data = inline.data
-            if isinstance(data, bytes):
-                image_bytes = data
-            else:
-                image_bytes = base64.b64decode(data)
+            image_bytes = data if isinstance(data, bytes) else base64.b64decode(data)
             return ProviderResult(
                 image_bytes=image_bytes,
                 request_id=getattr(response, "response_id", None),

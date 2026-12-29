@@ -1,3 +1,35 @@
+# Pinned lint contract for the backend.
+#
+# The ruff binary itself is pinned in requirements-dev.txt. Pinning the binary
+# alone is not enough: with no explicit `select`, ruff applies its *default*
+# rule set, which changes between releases, so two people on two ruff versions
+# still lint differently. The rule set below is therefore explicit.
+
+# Deployment floor (Dockerfile runtime is python:3.13-slim). Keep in step with it.
+target-version = "py313"
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort (import order)
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "UP",   # pyupgrade
+    "SIM",  # flake8-simplify
+]
+
+ignore = [
+    # Line length is left to human judgement until the repo adopts a formatter.
+    # 279 existing lines exceed 88 chars; turning this on is a separate decision.
+    "E501",
+    # `class Foo(str, Enum)` -> `StrEnum`. These enums cross the REST and MCP
+    # boundaries, and StrEnum changes what `str()`/f-strings produce, so the
+    # migration needs a deliberate pass rather than an autofix.
+    "UP042",
+]
+
 [lint.flake8-bugbear]
 # FastAPI declares dependencies and form fields as call defaults.
 extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query", "fastapi.Header"]

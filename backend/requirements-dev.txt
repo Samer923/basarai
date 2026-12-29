@@ -1,0 +1,4 @@
+# Static-analysis toolchain. Pinned exactly so every machine and CI run gets
+# the same ruff, and so a ruff release cannot change what `make check` reports.
+# Install with: pip install -r requirements-dev.txt
+ruff==0.17.8
