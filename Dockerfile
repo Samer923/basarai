@@ -23,10 +23,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 FROM python:3.13-slim AS runtime
 
+# ffmpeg (Debian's package, security updates through apt) stamps the Logo on videos
+# and takes their first frame.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs tini && \
+    apt-get install -y --no-install-recommends nodejs tini ffmpeg && \
     apt-get purge -y curl && apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*
 

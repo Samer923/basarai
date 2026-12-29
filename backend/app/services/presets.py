@@ -125,7 +125,7 @@ def sanitize_brand_name(raw: str) -> str:
 
 
 def build_download_filename(
-    brand_name: str, preset_identifier: str, completed_at: datetime
+    brand_name: str, preset_identifier: str, completed_at: datetime, extension: str = "png"
 ) -> str:
     ts = completed_at.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
-    return f"{sanitize_brand_name(brand_name)}-{preset_identifier}-{ts}.png"
+    return f"{sanitize_brand_name(brand_name)}-{preset_identifier}-{ts}.{extension}"

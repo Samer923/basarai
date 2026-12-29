@@ -46,6 +46,7 @@ def _key_response(row: dict) -> ProviderKeyResponse:
         is_valid=row.get("is_valid"),
         last_validated_at=row.get("last_validated_at"),
         last_validation_error=row.get("last_validation_error"),
+        no_video_access_at=row.get("no_video_access_at"),
         created_at=row["created_at"],
     )
 

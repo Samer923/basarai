@@ -50,3 +50,39 @@ def classify_provider_error(exc: Exception) -> tuple[str, str]:
         return _classify_status(exc.code, body)
 
     return _result("PROVIDER_SERVER_ERROR")
+
+
+# What a failed video tells the User. Codes shared with images keep their meaning,
+# but the words are about a video; links to AI Studio are added by the web app.
+VIDEO_ERROR_MESSAGES: dict[str, str] = {
+    **ERROR_USER_MESSAGES,
+    "CONTENT_POLICY": (
+        "Google blocked this prompt. Videos can't show real people's names or likenesses. "
+        "Remove the reference and try again. You weren't charged."
+    ),
+    "VIDEO_NOT_AVAILABLE": (
+        "This Gemini key can't make videos: free-plan keys have no video access. "
+        "Turn on billing for its project in AI Studio, then try again."
+    ),
+    "RATE_LIMITED": (
+        "Google stopped this video: your key hit its spending or usage limit. "
+        "Try again later, or raise the limit in AI Studio."
+    ),
+    "TIMEOUT": (
+        "This video took too long. Google didn't finish it within 10 minutes, "
+        "so Basar cancelled it. Try again."
+    ),
+    "INTERRUPTED": (
+        "This video was interrupted: Basar restarted before Google accepted it. Try again."
+    ),
+    "STORAGE_FAILED": (
+        "Basar couldn't save this video. Google made it, but copying it into Basar "
+        "failed 3 times. Try again."
+    ),
+    "MODEL_RETIRED": (
+        "Video is unavailable for now: Google retired the video model Basar uses, "
+        "and we're moving to the new one."
+    ),
+    "EMPTY_RESPONSE": "Google returned no video. Try again.",
+    "INVALID_KEY": "Google rejected this Brand's Gemini key. Check it on the Keys page.",
+}

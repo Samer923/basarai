@@ -413,60 +413,66 @@ def test_detail_of_a_generation_in_another_brand_is_not_found(db, brand):
 # -- delete -------------------------------------------------------------------
 
 
-def test_delete_removes_the_row_and_the_stored_image(db, brand):
+@pytest.mark.asyncio
+async def test_delete_removes_the_row_and_the_stored_image(db, brand):
     path = f"brands/{brand['id']}/generations/x.png"
     db.storage_objects[(settings.STORAGE_BUCKET, path)] = _png()
     row = _seed_generation(db, brand, image_path=path)
     kept = _seed_generation(db, brand)
 
-    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
+    await generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert [r["id"] for r in db.rows("generations")] == [kept["id"]]
     assert _stored(db, path) is None
 
 
-def test_delete_a_failed_generation_without_an_image(db, brand):
+@pytest.mark.asyncio
+async def test_delete_a_failed_generation_without_an_image(db, brand):
     row = _seed_generation(db, brand, status="failed", image_path=None)
 
-    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
+    await generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert db.rows("generations") == []
 
 
-def test_delete_when_the_image_is_already_gone_still_removes_the_row(db, brand):
+@pytest.mark.asyncio
+async def test_delete_when_the_image_is_already_gone_still_removes_the_row(db, brand):
     row = _seed_generation(db, brand, image_path="brands/x/generations/x.png")
     db.fail_storage_removal("Object not found", status=404)
 
-    generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
+    await generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert db.rows("generations") == []
 
 
-def test_delete_when_storage_fails_keeps_the_row(db, brand):
+@pytest.mark.asyncio
+async def test_delete_when_storage_fails_keeps_the_row(db, brand):
     row = _seed_generation(db, brand, image_path="brands/x/generations/x.png")
     db.fail_storage_removal()
 
     with pytest.raises(UpstreamError) as exc:
-        generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
+        await generation_history.delete_generation(db, OWNER, brand["id"], row["id"])
 
     assert exc.value.code == "STORAGE_DELETE_FAILED"
     assert len(db.rows("generations")) == 1
 
 
-def test_delete_another_users_generation_is_not_found(db, brand):
+@pytest.mark.asyncio
+async def test_delete_another_users_generation_is_not_found(db, brand):
     path = f"brands/{brand['id']}/generations/x.png"
     db.storage_objects[(settings.STORAGE_BUCKET, path)] = _png()
     row = _seed_generation(db, brand, image_path=path)
 
     with pytest.raises(NotFoundError):
-        generation_history.delete_generation(db, STRANGER, brand["id"], row["id"])
+        await generation_history.delete_generation(db, STRANGER, brand["id"], row["id"])
 
     assert len(db.rows("generations")) == 1
     assert _stored(db, path) is not None
 
 
-def test_delete_a_missing_generation_is_not_found(db, brand):
+@pytest.mark.asyncio
+async def test_delete_a_missing_generation_is_not_found(db, brand):
     with pytest.raises(NotFoundError) as exc:
-        generation_history.delete_generation(db, OWNER, brand["id"], "00000000-0000-0000-0000-000000000009")
+        await generation_history.delete_generation(db, OWNER, brand["id"], "00000000-0000-0000-0000-000000000009")
 
     assert exc.value.code == "GENERATION_NOT_FOUND"

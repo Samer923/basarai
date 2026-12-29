@@ -1,6 +1,7 @@
 from datetime import datetime
 from enum import Enum
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -98,6 +99,15 @@ class GenerationOptions(BaseModel):
     video_lengths: list[VideoLengthOption]
 
 
+def _clean_prompt(v: str) -> str:
+    v = v.strip()
+    if len(v) < 3:
+        raise ValueError("Prompt must be at least 3 characters after trimming")
+    if len(v) > 4000:
+        raise ValueError("Prompt must be at most 4000 characters after trimming")
+    return v
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=3, max_length=4000)
     provider: ProviderEnum
@@ -107,12 +117,22 @@ class GenerateRequest(BaseModel):
     @field_validator("prompt")
     @classmethod
     def strip_prompt(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 3:
-            raise ValueError("Prompt must be at least 3 characters after trimming")
-        if len(v) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters after trimming")
-        return v
+        return _clean_prompt(v)
+
+
+class VideoRequest(BaseModel):
+    """What a User or Agent asks for when starting a video Generation."""
+
+    prompt: str = Field(..., min_length=3, max_length=4000)
+    platform_preset: VideoPresetEnum
+    length_seconds: Literal[4, 8, 12] = 8
+    logo_mode: LogoModeEnum = LogoModeEnum.none
+    start_image_generation_id: UUID | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def strip_prompt(cls, v: str) -> str:
+        return _clean_prompt(v)
 
 
 class GenerationResponse(BaseModel):
@@ -128,7 +148,11 @@ class GenerationResponse(BaseModel):
     status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -154,7 +178,11 @@ class GenerationHistoryItem(BaseModel):
     status: GenerationHistoryStatusEnum
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
@@ -180,7 +208,11 @@ class GenerationDetailResponse(BaseModel):
     provider_request_id: str | None
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -204,7 +236,11 @@ class AgentGeneration(BaseModel):
     logo_mode: LogoModeEnum
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    length_seconds: int | None
+    start_image_generation_id: str | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     error_code: str | None
     error_message: str | None
     created_at: datetime

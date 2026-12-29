@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 # asserts the :3000 default. Must be set before app.config is imported.
 os.environ["BASAR_ENV_FILE"] = ""
 
+# No database to resume videos from when the app starts under TestClient.
+os.environ["RESUME_VIDEOS_ON_STARTUP"] = "false"
+
 # Set required env vars before importing the app
 os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:54321")
 os.environ.setdefault("SUPABASE_SECRET_KEY", "test-secret-key")

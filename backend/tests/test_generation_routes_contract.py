@@ -11,6 +11,7 @@ from app.core.auth import User, get_current_user
 from app.main import app
 from app.routers import generations as generations_router
 from app.services import generations as generation_service
+from app.services import videos as video_service
 from app.services.providers.base import ProviderError, ProviderResult
 from tests.fake_supabase import FakeSupabaseClient
 
@@ -110,6 +111,7 @@ GENERATION_FIELDS = {
     "id", "prompt", "provider", "model", "platform_preset", "width", "height",
     "logo_mode", "status", "image_url", "download_filename", "error_code",
     "error_message", "created_at", "completed_at", "kind", "video_url", "cost_estimate_usd",
+    "poster_url", "length_seconds", "start_image_generation_id", "warnings",
 }
 
 
@@ -450,3 +452,68 @@ def test_delete_a_missing_generation_is_404(web, brand):
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "GENERATION_NOT_FOUND"
+
+
+# -- videos --------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_background(monkeypatch):
+    """Keep the video run out of the request: TestClient's loop ends with the request."""
+    started = []
+
+    def collect(run):
+        started.append(run)
+        run.close()
+
+    monkeypatch.setattr(video_service, "spawn_background", collect)
+    return started
+
+
+def test_generate_video_returns_the_pending_video_at_once(web, db, brand, no_background):
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "youtube_short", "length_seconds": 4},
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    assert set(body) == GENERATION_FIELDS
+    assert (body["kind"], body["status"], body["length_seconds"], body["cost_estimate_usd"]) == (
+        "video", "pending", 4, 0.28,
+    )
+    assert (body["width"], body["height"], body["video_url"]) == (720, 1280, None)
+    assert len(no_background) == 1
+
+
+def test_generate_video_refuses_an_image_preset(web, db, brand, no_background):
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "instagram_post"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert db.rows("generations") == []
+
+
+def test_generate_video_without_a_gemini_key_says_what_is_needed(web, db, brand, no_background):
+    db.tables["provider_keys"] = [k for k in db.tables["provider_keys"] if k["provider"] != "gemini"]
+
+    response = web.post(
+        f"/brands/{brand['id']}/generate-video",
+        json={"prompt": "Steam over a latte", "platform_preset": "youtube_short"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "NO_ACTIVE_KEY"
+
+
+def test_check_again_clears_the_flag_on_the_gemini_key(web, db, brand):
+    key = next(k for k in db.tables["provider_keys"] if k["provider"] == "gemini")
+    key["no_video_access_at"] = "2026-12-29T10:00:00+00:00"
+
+    response = web.post(f"/brands/{brand['id']}/video-access/check-again")
+
+    assert response.status_code == 204
+    assert key["no_video_access_at"] is None

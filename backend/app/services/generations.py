@@ -15,6 +15,7 @@ A Generation that never finishes is recorded as failed by the stale rule
 
 import asyncio
 import logging
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -26,13 +27,14 @@ from app.core.vault import read_secret
 from app.models.generation import (
     AgentGeneration,
     GenerateRequest,
+    GenerationKindEnum,
     GenerationResponse,
     GenerationSourceEnum,
     GenerationStatusEnum,
     LogoModeEnum,
 )
 from app.services.brands import get_owned_brand_row
-from app.services.error_mapping import classify_provider_error
+from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
 from app.services.errors import (
     InternalError,
     LimitReachedError,
@@ -418,16 +420,57 @@ async def start_agent_generation(
         raise
     row = _insert_capped_agent_generation(client, brand_id, request)
     _log_started(row)
-    task = asyncio.get_running_loop().create_task(_run_in_background(client, row["id"]))
+    spawn_background(_run_in_background(client, row["id"]))
+    return row
+
+
+def spawn_background(run: Coroutine) -> None:
+    """Run a coroutine in the background, kept referenced until it ends."""
+    task = asyncio.get_running_loop().create_task(run)
     _background_runs.add(task)
     task.add_done_callback(_background_runs.discard)
-    return row
 
 
 async def drain_background_runs() -> None:
     """Wait for every background run still going (tests use it to await the outcome)."""
     while _background_runs:
         await asyncio.gather(*_background_runs, return_exceptions=True)
+
+
+# A video still unsent this long after it was created was lost in a restart before
+# Google accepted it: the create call alone may take up to 240 s.
+UNSENT_AFTER = timedelta(seconds=300)
+
+
+def unsent_before(now: datetime | None = None) -> datetime:
+    """Running videos without an interaction id created before this instant were lost."""
+    return (now or datetime.now(UTC)) - UNSENT_AFTER
+
+
+def _unsent_failure() -> dict:
+    return {
+        "status": GenerationStatusEnum.failed.value,
+        "error_code": "INTERRUPTED",
+        "error_message": VIDEO_ERROR_MESSAGES["INTERRUPTED"],
+        "completed_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def fail_unsent_videos(client: Client, now: datetime, brand_id: UUID | str | None = None) -> None:
+    """Record running videos Google never accepted, past ``UNSENT_AFTER``, as INTERRUPTED."""
+    query = (
+        client.table("generations")
+        .update(_unsent_failure())
+        .eq("kind", GenerationKindEnum.video.value)
+        .in_("status", list(_RUNNING_STATUSES))
+        .is_("provider_request_id", "null")
+        .lt("created_at", unsent_before(now).isoformat())
+    )
+    if brand_id is not None:
+        query = query.eq("brand_id", str(brand_id))
+    updated = query.execute()
+    if updated.data:
+        logger.info("videos interrupted count=%d", len(updated.data))
 
 
 def stale_before(now: datetime | None = None) -> datetime:
@@ -444,14 +487,28 @@ def _stale_failure() -> dict:
     }
 
 
+def _is_stale(row: dict) -> bool:
+    if row["status"] not in _RUNNING_STATUSES:
+        return False
+    if row.get("kind") == GenerationKindEnum.video.value:
+        # A video Google has accepted is followed by its run, never ended by age alone.
+        return not row.get("provider_request_id") and as_datetime(row["created_at"]) < unsent_before()
+    return as_datetime(row["created_at"]) < stale_before()
+
+
 def fail_if_stale(client: Client, row: dict) -> dict:
-    """The row, recorded as failed (TIMEOUT) first if it is a stale running Generation."""
-    if row["status"] not in _RUNNING_STATUSES or as_datetime(row["created_at"]) >= stale_before():
+    """The row, recorded as failed first if it is a stale running Generation.
+
+    An image fails with TIMEOUT (``STALE_AFTER``); a video Google never accepted
+    fails with INTERRUPTED (``UNSENT_AFTER``).
+    """
+    if not _is_stale(row):
         return row
+    failure = _unsent_failure() if row.get("kind") == GenerationKindEnum.video.value else _stale_failure()
     # Only while still running, so a run that just finished keeps its outcome.
     updated = (
         client.table("generations")
-        .update(_stale_failure())
+        .update(failure)
         .eq("id", row["id"])
         .in_("status", list(_RUNNING_STATUSES))
         .execute()
@@ -463,11 +520,13 @@ def fail_if_stale(client: Client, row: dict) -> dict:
 
 
 def fail_stale_generations(client: Client, brand_id: UUID | str) -> None:
-    """Record every stale running Generation of the Brand as failed (TIMEOUT)."""
+    """Record every stale running Generation of the Brand as failed (see ``fail_if_stale``)."""
+    fail_unsent_videos(client, datetime.now(UTC), brand_id)
     updated = (
         client.table("generations")
         .update(_stale_failure())
         .eq("brand_id", str(brand_id))
+        .eq("kind", GenerationKindEnum.image.value)
         .in_("status", list(_RUNNING_STATUSES))
         .lt("created_at", stale_before().isoformat())
         .execute()

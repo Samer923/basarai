@@ -51,14 +51,14 @@ def register(server: MCPServer) -> None:
             title="Delete Generation", read_only_hint=False, destructive_hint=True
         )
     )
-    def delete_generation(brand_id: UUID, generation_id: UUID) -> DeletedGeneration:
+    async def delete_generation(brand_id: UUID, generation_id: UUID) -> DeletedGeneration:
         """Permanently delete one of a Brand's Generations: its row and its stored image.
 
         This cannot be undone. Before calling it, ask the User to confirm they
         want this Generation deleted, naming it (for example by its prompt
         excerpt and date), and only call it once they have said yes.
         """
-        generation_history.delete_generation(
+        await generation_history.delete_generation(
             service_client(), current_user_id(), brand_id, generation_id
         )
         return DeletedGeneration(deleted=True, id=str(generation_id))

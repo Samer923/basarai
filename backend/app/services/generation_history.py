@@ -29,6 +29,7 @@ from app.services.brands import get_owned_brand_row
 from app.services.errors import NotFoundError, UpstreamError, ValidationError
 from app.services.generation_rows import download_filename, generation_fields
 from app.services.generations import fail_if_stale, fail_stale_generations
+from app.services.videos import cancel_running_video
 
 logger = logging.getLogger(__name__)
 
@@ -190,19 +191,33 @@ def _is_already_missing(exc: StorageException) -> bool:
     )
 
 
-def delete_generation(
+def _stored_files(row: dict) -> tuple[str, list[str]]:
+    """The bucket and paths of a Generation's stored files: an image, or a clip and its first frame."""
+    if row.get("kind") == "video":
+        paths = [p for p in (row.get("video_path"), row.get("poster_path")) if p]
+        return settings.VIDEO_STORAGE_BUCKET, paths
+    return settings.STORAGE_BUCKET, [row["image_path"]] if row.get("image_path") else []
+
+
+async def delete_generation(
     client: Client, user_id: str, brand_id: UUID | str, generation_id: UUID | str
 ) -> None:
-    """Delete a Generation's stored image, then its row."""
-    _brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
+    """Delete a Generation's stored files, then its row.
 
-    # The image goes first so that a deleted image is never left publicly
+    A running video is first asked to stop at Google, best effort: the delete goes
+    through even when that fails. Deleting an image keeps the videos made from it.
+    """
+    _brand, row = _owned_generation_row(client, user_id, brand_id, generation_id)
+    await cancel_running_video(client, row)
+
+    # The files go first so that a deleted image is never left publicly
     # reachable. If the row delete then fails, a retry heals it: removing an
-    # already-missing image is not an error.
-    image_path = row.get("image_path")
-    if image_path:
+    # already-missing file is not an error.
+    bucket, paths = _stored_files(row)
+    image_path = ", ".join(paths) or None
+    if paths:
         try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
+            client.storage.from_(bucket).remove(paths)
         except StorageException as exc:
             if not _is_already_missing(exc):
                 logger.warning(

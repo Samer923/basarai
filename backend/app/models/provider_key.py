@@ -46,6 +46,8 @@ class ProviderKeyResponse(BaseModel):
     is_valid: bool | None = None
     last_validated_at: datetime | None = None
     last_validation_error: str | None = None
+    no_video_access_at: datetime | None = None
+    """When Basar learnt this Gemini key can't make videos; None when it can or is untried."""
     created_at: datetime
 
 

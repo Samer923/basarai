@@ -10,9 +10,13 @@ from app.models.generation import (
     GenerationHistoryPage,
     GenerationOptions,
     GenerationResponse,
+    VideoRequest,
 )
 from app.services import generation_history
 from app.services import generations as generation_service
+from app.services import videos as video_service
+from app.services.brands import get_owned_brand_row
+from app.services.generation_rows import download_filename, generation_fields
 from app.services.presets import generation_options
 
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
@@ -35,6 +39,30 @@ async def generate_image(
     current_user: User = Depends(get_current_user),
 ) -> GenerationResponse:
     return await generation_service.generate(get_service_client(), current_user.id, brand_id, body)
+
+
+@router.post("/generate-video", response_model=GenerationResponse, status_code=202)
+async def generate_video(
+    brand_id: UUID,
+    body: VideoRequest,
+    current_user: User = Depends(get_current_user),
+) -> GenerationResponse:
+    """Start a video and return it ``pending``; fetch it until it has finished."""
+    client = get_service_client()
+    brand = get_owned_brand_row(client, current_user.id, brand_id)
+    row = await video_service.start_video_generation(client, current_user.id, brand_id, body)
+    return GenerationResponse(
+        **generation_fields(row), download_filename=download_filename(row, brand["name"])
+    )
+
+
+@router.post("/video-access/check-again", status_code=204)
+async def check_video_access_again(
+    brand_id: UUID,
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Forget that the Brand's Gemini key can't make videos; the next video tests it."""
+    video_service.check_video_access_again(get_service_client(), current_user.id, brand_id)
 
 
 @router.get("/generations", response_model=GenerationHistoryPage)
@@ -72,6 +100,6 @@ async def delete_generation(
     generation_id: UUID,
     current_user: User = Depends(get_current_user),
 ) -> None:
-    generation_history.delete_generation(
+    await generation_history.delete_generation(
         get_service_client(), current_user.id, brand_id, generation_id
     )
