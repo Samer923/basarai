@@ -34,7 +34,7 @@ from app.models.generation import (
     LogoModeEnum,
 )
 from app.services.brands import get_owned_brand_row
-from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
+from app.services.error_mapping import classify_provider_error, video_error_message
 from app.services.errors import (
     InternalError,
     LimitReachedError,
@@ -444,20 +444,32 @@ UNSENT_AFTER = timedelta(seconds=300)
 
 
 def unsent_before(now: datetime | None = None) -> datetime:
-    """Running videos without an interaction id sent before this instant were lost."""
+    """A running video whose 300 s count started before this instant was lost."""
     return (now or datetime.now(UTC)) - UNSENT_AFTER
 
 
+# When a running video's 300 s count starts: the first of these columns it has a value
+# for — when it was sent, else when it was made. Migration 00022 says the same in SQL,
+# as COALESCE(sent_at, created_at), and both readings below are built from this one.
+UNSENT_COUNTS_FROM = ("sent_at", "created_at")
+
+
 def _unsent_since(row: dict) -> datetime:
-    """When a running video's 300 s count started: when it was sent, else when it was made."""
-    return as_datetime(row.get("sent_at") or row["created_at"])
+    """When this running video's 300 s count started (``UNSENT_COUNTS_FROM``)."""
+    return as_datetime(next(row[c] for c in UNSENT_COUNTS_FROM if row.get(c)))
+
+
+def _unsent_filter(cutoff: str) -> str:
+    """``UNSENT_COUNTS_FROM`` before ``cutoff``, as a PostgREST ``or`` filter."""
+    sent, made = UNSENT_COUNTS_FROM
+    return f"{sent}.lt.{cutoff},and({sent}.is.null,{made}.lt.{cutoff})"
 
 
 def _unsent_failure() -> dict:
     return {
         "status": GenerationStatusEnum.failed.value,
         "error_code": "INTERRUPTED",
-        "error_message": VIDEO_ERROR_MESSAGES["INTERRUPTED"],
+        "error_message": video_error_message("INTERRUPTED"),
         "completed_at": datetime.now(UTC).isoformat(),
     }
 
@@ -465,24 +477,17 @@ def _unsent_failure() -> dict:
 def fail_unsent_videos(client: Client, now: datetime, brand_id: UUID | str | None = None) -> None:
     """Record running videos Google never accepted, past ``UNSENT_AFTER``, as INTERRUPTED."""
     cutoff = unsent_before(now).isoformat()
-    # Sent videos count from sent_at; pending ones were never sent and count from created_at.
-    by_status = (
-        (GenerationStatusEnum.processing.value, "sent_at"),
-        (GenerationStatusEnum.pending.value, "created_at"),
+    query = (
+        client.table("generations")
+        .update(_unsent_failure())
+        .eq("kind", GenerationKindEnum.video.value)
+        .in_("status", list(_RUNNING_STATUSES))
+        .is_("provider_request_id", "null")
+        .or_(_unsent_filter(cutoff))
     )
-    interrupted = 0
-    for status, since in by_status:
-        query = (
-            client.table("generations")
-            .update(_unsent_failure())
-            .eq("kind", GenerationKindEnum.video.value)
-            .eq("status", status)
-            .is_("provider_request_id", "null")
-            .lt(since, cutoff)
-        )
-        if brand_id is not None:
-            query = query.eq("brand_id", str(brand_id))
-        interrupted += len(query.execute().data or [])
+    if brand_id is not None:
+        query = query.eq("brand_id", str(brand_id))
+    interrupted = len(query.execute().data or [])
     if interrupted:
         logger.info("videos interrupted count=%d", interrupted)
 

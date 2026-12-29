@@ -1,6 +1,14 @@
+from datetime import timedelta
+
 import httpx
 
-from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
+from app.services import video_limits
+from app.services.error_mapping import (
+    ERROR_USER_MESSAGES,
+    classify_provider_error,
+    video_error_code,
+    video_error_message,
+)
 
 
 def _status_error(code: int, body: str = "") -> httpx.HTTPStatusError:
@@ -94,3 +102,24 @@ def test_genai_429_is_rate_limited():
 def test_genai_503_is_server_error():
     code, _ = classify_provider_error(_genai_error(503, "overloaded", "UNAVAILABLE"))
     assert code == "PROVIDER_SERVER_ERROR"
+
+
+def test_a_video_failure_message_reads_basar_time_limits_from_the_constants(monkeypatch):
+    # The wording and the limit Basar enforces must change together: the message says
+    # how long Basar waited, so it is built from the limit rather than retyped beside it.
+    monkeypatch.setattr(video_limits, "CREATE_TIME_LIMIT", timedelta(seconds=120))
+    monkeypatch.setattr(video_limits, "VIDEO_TIME_LIMIT", timedelta(minutes=7))
+
+    assert "within 2 minutes" in video_error_message("CREATE_TIMEOUT")
+    assert "within 7 minutes" in video_error_message("TIMEOUT")
+
+
+def test_a_create_that_never_got_an_interaction_id_is_still_recorded_as_a_timeout():
+    # spec-30: one TIMEOUT code reaches the User and the admin counts; only the
+    # wording tells a create that was never accepted from a video Google never finished.
+    assert video_error_code("CREATE_TIMEOUT") == "TIMEOUT"
+    assert video_error_code("STORAGE_FAILED") == "STORAGE_FAILED"
+
+
+def test_an_unknown_video_failure_falls_back_to_the_provider_server_error_wording():
+    assert video_error_message("NO_SUCH_CODE") == video_error_message("PROVIDER_SERVER_ERROR")

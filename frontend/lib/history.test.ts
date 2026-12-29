@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { KIND_TABS, kindTabLabel, tileCaption, tileCornerLabel, tileStyle, tileWidth } from './history'
+import { KIND_TABS, kindTabLabel, tileCaption, tileCornerLabel, tileStyle } from './history'
 
 const video = {
   kind: 'video' as const,
@@ -11,21 +11,12 @@ const video = {
 }
 
 describe('History tiles', () => {
-  it('keeps every tile one row high and in its real shape', () => {
-    expect(tileWidth({ width: 720, height: 1280 }, 240)).toBe(135)
-    expect(tileWidth({ width: 1280, height: 720 }, 240)).toBe(427)
-    expect(tileWidth({ width: 1080, height: 1080 }, 240)).toBe(240)
-  })
-
-  it('gives a full-width tile on a small screen the height of its real shape', () => {
-    // The row height and width hold on wide screens; when a small screen stretches the
-    // tile to full width, the aspect ratio sets its height instead.
-    expect(tileStyle({ width: 720, height: 1280 }, 240)).toEqual({
-      width: 135,
-      height: 240,
-      maxWidth: '100%',
-      aspectRatio: '720 / 1280',
-    })
+  it('keeps every tile one row high and in its real shape, on any screen', () => {
+    // One row height everywhere: the width follows the shape, so a 9:16 tile stays 240 px
+    // tall on a phone rather than growing to the width of the screen.
+    expect(tileStyle({ width: 720, height: 1280 }, 240)).toEqual({ width: 135, height: 240 })
+    expect(tileStyle({ width: 1280, height: 720 }, 240)).toEqual({ width: 427, height: 240 })
+    expect(tileStyle({ width: 1080, height: 1080 }, 240)).toEqual({ width: 240, height: 240 })
   })
 
   it('labels the corner with the kind and Platform Preset', () => {

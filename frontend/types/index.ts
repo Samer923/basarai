@@ -197,6 +197,7 @@ export interface GenerationHistoryItem {
   start_image_generation_id: string | null
   cost_estimate_usd: number | null
   warnings: string[]
+  error_code: string | null
   error_message: string | null
   created_at: string
   completed_at: string | null

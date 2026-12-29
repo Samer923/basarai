@@ -201,9 +201,10 @@ def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_nam
     for gen in gen_result.data or []:
         if gen.get("image_path"):
             _remove_quietly(client, gen["image_path"], "generation image")
-        for path in (gen.get("video_path"), gen.get("poster_path")):
+        for path, what in ((gen.get("video_path"), "generation video"),
+                           (gen.get("poster_path"), "generation video poster")):
             if path:
-                _remove_quietly(client, path, "generation video", settings.VIDEO_STORAGE_BUCKET)
+                _remove_quietly(client, path, what, settings.VIDEO_STORAGE_BUCKET)
 
     if brand.get("logo_path"):
         _remove_quietly(client, brand["logo_path"], "logo")

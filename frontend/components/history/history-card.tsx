@@ -115,7 +115,7 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
   return (
     <>
       <div
-        className="group relative shrink-0 grow-0 overflow-hidden rounded-lg border bg-surface-sunken transition-shadow duration-fast hover:shadow-md max-sm:!h-auto max-sm:!w-full"
+        className="group relative shrink-0 grow-0 overflow-hidden rounded-lg border bg-surface-sunken transition-shadow duration-fast hover:shadow-md"
         style={style}
       >
         <Link href={href} className="block h-full w-full no-underline" aria-label={item.prompt_excerpt}>

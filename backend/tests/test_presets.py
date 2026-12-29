@@ -1,9 +1,12 @@
 from datetime import UTC, datetime
+from typing import get_args
 
+from app.models.generation import VideoLengthSeconds, VideoRequest
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
     PRESET_TO_ASPECT_RATIO,
+    VIDEO_LENGTHS_SECONDS,
     build_download_filename,
     sanitize_brand_name,
 )
@@ -98,3 +101,10 @@ def test_build_download_filename_converts_to_utc():
     dt = datetime(2026, 4, 11, 10, 30, 52, tzinfo=eastern)
     result = build_download_filename("My Brand!", "instagram_post", dt)
     assert result == "my-brand-instagram_post-20260411-143052.png"
+
+
+def test_a_video_may_only_be_as_long_as_the_lengths_the_options_offer():
+    # One table of lengths: what list_generation_options offers, what generate_video
+    # and the web route accept, and what generate_video's description says.
+    assert get_args(VideoLengthSeconds) == VIDEO_LENGTHS_SECONDS
+    assert VideoRequest.model_fields["length_seconds"].default in VIDEO_LENGTHS_SECONDS

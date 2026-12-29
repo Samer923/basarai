@@ -24,12 +24,20 @@ import {
   VIDEO_PRESET_ROWS,
   costLabel,
   makeVideoLabel,
-  startImageChoices,
-  startImageCropWarning,
   videoMetaLine,
-  type StartImageChoice,
   type VideoLength,
 } from '@/lib/video'
+import {
+  EMPTY_STRIP,
+  promptExcerpt,
+  startImageChoices,
+  startImageCropWarning,
+  stripHasMore,
+  stripWithFailure,
+  stripWithPage,
+  type StartImageChoice,
+  type StartImageStrip,
+} from '@/lib/start-images'
 import type { GenerationDetail, GenerationHistoryPage, LogoMode, VideoPreset } from '@/types'
 
 const AI_STUDIO_BILLING = 'https://aistudio.google.com/usage'
@@ -46,14 +54,12 @@ interface VideoFormProps {
 }
 
 /**
- * The Brand's succeeded images, newest first: what a video can start from. Loads a page at a
- * time, and fetches a preselected image on its own so an older one still shows as chosen.
+ * The Brand's succeeded images, newest first, a page at a time: what a video can start from.
+ * A page that fails leaves what is shown in place and the button offers another try.
  */
-function useStartImages(brandId: string, preselectedId: string | null) {
-  const [loaded, setLoaded] = useState<StartImageChoice[]>([])
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
+function useStartImagePages(brandId: string) {
+  const [strip, setStrip] = useState<StartImageStrip>(EMPTY_STRIP)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [preselected, setPreselected] = useState<StartImageChoice | null>(null)
   const request = useRef(0)
 
   const fetchPage = useCallback(
@@ -65,18 +71,43 @@ function useStartImages(brandId: string, preselectedId: string | null) {
     [brandId],
   )
 
-  useEffect(() => {
-    const id = ++request.current
-    setLoaded([])
-    setNextCursor(null)
-    fetchPage(null)
-      .then((page) => {
+  const load = useCallback(
+    async (cursor: string | null) => {
+      const id = request.current
+      try {
+        const page = await fetchPage(cursor)
         if (request.current !== id) return
-        setLoaded(page.items)
-        setNextCursor(page.next_cursor)
-      })
-      .catch(() => {})
-  }, [fetchPage])
+        setStrip((prev) => stripWithPage(prev, page))
+      } catch {
+        if (request.current !== id) return
+        setStrip(stripWithFailure)
+      }
+    },
+    [fetchPage],
+  )
+
+  useEffect(() => {
+    request.current += 1
+    setStrip(EMPTY_STRIP)
+    void load(null)
+  }, [load])
+
+  async function loadMore() {
+    if (loadingMore) return
+    setLoadingMore(true)
+    try {
+      await load(strip.cursor)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  return { loaded: strip.images, hasMore: stripHasMore(strip), failed: strip.failed, loadingMore, loadMore }
+}
+
+/** The image a "Make a video from this" link chose, fetched on its own so an older one shows. */
+function usePreselectedStartImage(brandId: string, preselectedId: string | null) {
+  const [preselected, setPreselected] = useState<StartImageChoice | null>(null)
 
   useEffect(() => {
     setPreselected(null)
@@ -84,36 +115,17 @@ function useStartImages(brandId: string, preselectedId: string | null) {
     let cancelled = false
     apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${preselectedId}`)
       .then((detail) => {
-        if (!cancelled) setPreselected({ ...detail, prompt_excerpt: detail.prompt })
+        if (!cancelled) setPreselected({ ...detail, prompt_excerpt: promptExcerpt(detail.prompt) })
       })
-      .catch(() => {})
+      .catch(() => {
+        // The strip still shows the loaded pages; the User can pick another image there.
+      })
     return () => {
       cancelled = true
     }
   }, [brandId, preselectedId])
 
-  async function loadMore() {
-    if (!nextCursor || loadingMore) return
-    const id = request.current
-    setLoadingMore(true)
-    try {
-      const page = await fetchPage(nextCursor)
-      if (request.current !== id) return
-      setLoaded((prev) => [...prev, ...page.items])
-      setNextCursor(page.next_cursor)
-    } catch {
-      // Keep what is shown; the More button stays to try again.
-    } finally {
-      setLoadingMore(false)
-    }
-  }
-
-  return {
-    images: startImageChoices(loaded, preselected),
-    hasMore: nextCursor !== null,
-    loadingMore,
-    loadMore,
-  }
+  return preselected
 }
 
 function VideoAccessNotice({
@@ -177,7 +189,9 @@ export function VideoForm({
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
   const { state, start, reset } = useVideoGeneration(brandId)
-  const { images: startImages, hasMore, loadingMore, loadMore } = useStartImages(brandId, initialStartImageId ?? null)
+  const { loaded, hasMore, failed: pageFailed, loadingMore, loadMore } = useStartImagePages(brandId)
+  const preselectedImage = usePreselectedStartImage(brandId, initialStartImageId ?? null)
+  const startImages = startImageChoices(loaded, preselectedImage)
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const startImage = startImages.find((image) => image.id === startImageId) ?? null
@@ -318,7 +332,13 @@ export function VideoForm({
                   onClick={loadMore}
                   className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-md border border-dashed border-border bg-card text-[12px] font-medium text-muted-foreground hover:text-foreground"
                 >
-                  {loadingMore ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Older images'}
+                  {loadingMore ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : pageFailed ? (
+                    'Try again'
+                  ) : (
+                    'Older images'
+                  )}
                 </button>
               )}
             </div>
