@@ -38,12 +38,15 @@ class FakeOmni:
         self.refuse_logo_with_start_image = False
         self.cancel_error: ProviderError | None = None
         self.create_delay_seconds = 0.0
+        self.create_hangs = False  # the create call never returns
         self.clock: FakeClock | None = None
         self._polls: dict[str, int] = {}
         self._download_attempts: dict[str, int] = {}
 
     async def create(self, *, api_key, model, prompt, aspect_ratio, length_seconds,
                      start_image=None, logo=None) -> str:
+        if self.create_hangs:
+            await asyncio.Event().wait()
         if self.create_delay_seconds and self.clock is not None:
             await self.clock.sleep(self.create_delay_seconds)
         call = {

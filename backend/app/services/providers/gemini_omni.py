@@ -171,13 +171,14 @@ def failed_interaction_code(body: dict) -> str:
     """The Basar error code of a video Google accepted and then didn't make."""
     errors = body.get("errors") or ([body["error"]] if isinstance(body.get("error"), dict) else [])
     codes = {str(e.get("code", "")).lower() for e in errors if isinstance(e, dict)}
-    messages = " ".join(str(e.get("message", "")) for e in errors if isinstance(e, dict))
     if codes & _BLOCKED_CODES:
         return "CONTENT_POLICY"
     if "model_not_found" in codes:
         return "MODEL_RETIRED"
     if codes & _LIMIT_CODES:
-        return _limit_code(messages)
+        # Only a refused create (HTTP 429) can mean the key has no video access; an
+        # interaction Google accepted and then stopped hit a spending or usage limit.
+        return "RATE_LIMITED"
     return "PROVIDER_SERVER_ERROR"
 
 

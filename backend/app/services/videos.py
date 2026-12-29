@@ -68,6 +68,11 @@ sleep = asyncio.sleep
 
 # Google takes seconds to accept a prompt, and up to minutes when an image comes with it.
 CREATE_TIME_LIMIT = timedelta(seconds=240)
+# The TIMEOUT wording for a create call past CREATE_TIME_LIMIT: the 10-minute
+# wording would say Google was making a video it never started.
+CREATE_TIMEOUT_MESSAGE = (
+    "Google didn't accept this video within 4 minutes, so Basar stopped waiting. Try again."
+)
 # From sending: past this Basar cancels the interaction and the video fails.
 VIDEO_TIME_LIMIT = timedelta(minutes=10)
 POLL_SECONDS = 10
@@ -300,15 +305,29 @@ def _update_if(client: Client, generation_id: str, values: dict, statuses: tuple
     return updated.data[0] if updated.data else None
 
 
-def fail_video(client: Client, generation_id: str, code: str, key_id: str | None = None) -> None:
-    """Record a running video as failed with ``code``; a VIDEO_NOT_AVAILABLE flags its key."""
+class CreateTimeoutError(ProviderError):
+    """Google didn't return an interaction id within ``CREATE_TIME_LIMIT``."""
+
+    def __init__(self):
+        super().__init__("TIMEOUT", CREATE_TIMEOUT_MESSAGE)
+
+
+def fail_video(
+    client: Client, generation_id: str, code: str, key_id: str | None = None,
+    message: str | None = None,
+) -> None:
+    """Record a running video as failed with ``code``; a VIDEO_NOT_AVAILABLE flags its key.
+
+    ``message`` replaces the code's usual video wording.
+    """
     failed = _update_if(
         client,
         generation_id,
         {
             "status": GenerationStatusEnum.failed.value,
             "error_code": code,
-            "error_message": VIDEO_ERROR_MESSAGES.get(code, VIDEO_ERROR_MESSAGES["PROVIDER_SERVER_ERROR"]),
+            "error_message": message
+            or VIDEO_ERROR_MESSAGES.get(code, VIDEO_ERROR_MESSAGES["PROVIDER_SERVER_ERROR"]),
             "completed_at": _iso(now()),
         },
         _RUNNING,
@@ -391,10 +410,10 @@ async def _create(client: Client, row: dict, brand: dict, api_key: str) -> str:
             timeout=CREATE_TIME_LIMIT.total_seconds(),
         )
     except TimeoutError as exc:
-        raise ProviderError("TIMEOUT", VIDEO_ERROR_MESSAGES["TIMEOUT"]) from exc
+        raise CreateTimeoutError from exc
     if now() - begun > CREATE_TIME_LIMIT:
         await _cancel_quietly(api_key, interaction_id)
-        raise ProviderError("TIMEOUT", VIDEO_ERROR_MESSAGES["TIMEOUT"])
+        raise CreateTimeoutError
     return interaction_id
 
 
@@ -449,6 +468,9 @@ async def run_video(client: Client, generation_id: UUID | str) -> None:
         api_key = read_secret(key["vault_secret_id"])
         try:
             interaction_id = await _create(client, row, brand, api_key)
+        except CreateTimeoutError as e:
+            fail_video(client, generation_id, e.code, message=e.user_message)
+            return
         except ProviderError as e:
             fail_video(client, generation_id, e.code, key["id"])
             return

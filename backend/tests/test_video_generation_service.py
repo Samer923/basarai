@@ -330,7 +330,26 @@ async def test_a_create_call_past_240_seconds_fails_with_timeout(db, brand, omni
 
     [row] = db.rows("generations")
     assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+    assert "didn't accept this video within 4 minutes" in row["error_message"]
     assert omni.cancelled == ["interaction-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_create_call_that_never_returns_is_given_up_at_the_time_limit(
+    db, brand, omni, ffmpeg, monkeypatch
+):
+    # The real 240 s would make the test wait 240 s, so the limit is shortened; the
+    # create call hangs for good, so only the wait_for limit can end it.
+    monkeypatch.setattr(videos, "CREATE_TIME_LIMIT", timedelta(seconds=0.05))
+    omni.create_hangs = True
+
+    await asyncio.wait_for(_start_and_finish(db, brand), timeout=5)
+
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+    assert "didn't accept this video within 4 minutes" in row["error_message"]
+    assert row.get("provider_request_id") is None
+    assert omni.cancelled == []
 
 
 @pytest.mark.asyncio
@@ -427,6 +446,46 @@ async def test_a_video_never_accepted_by_google_is_interrupted_after_300_seconds
     assert (by_id[lost_row["id"]]["status"], by_id[lost_row["id"]]["error_code"]) == ("failed", "INTERRUPTED")
     assert "restarted before Google accepted it" in by_id[lost_row["id"]]["error_message"]
     assert by_id[recent_row["id"]]["status"] == "processing"
+
+
+@pytest.mark.asyncio
+async def test_an_unsent_video_counts_its_300_seconds_from_sending_not_from_creation(
+    db, brand, omni, ffmpeg, clock
+):
+    # Ticket #33: age counts from sent_at. Waiting in line before sending doesn't count.
+    created = (clock.now() - timedelta(seconds=400)).isoformat()
+    sent = (clock.now() - timedelta(seconds=100)).isoformat()
+    _seed_running(db, brand, created_at=created, sent_at=sent)
+
+    videos.resume_video_generations(db)
+
+    assert db.rows("generations")[0]["status"] == "processing"
+
+
+def test_reading_an_unsent_video_counts_its_300_seconds_from_sending(db, brand):
+    # Reading a Generation runs the same rule on the real clock.
+    real_now = datetime.now(UTC)
+    row = _seed_running(db, brand, created_at=(real_now - timedelta(seconds=400)).isoformat(),
+                        sent_at=(real_now - timedelta(seconds=100)).isoformat())
+
+    fetched = generations.get_agent_generation(db, OWNER, row["id"])
+
+    assert fetched.generation.status == "processing"
+
+
+@pytest.mark.asyncio
+async def test_a_video_never_sent_before_a_restart_is_interrupted_after_300_seconds(
+    db, brand, omni, ffmpeg, clock
+):
+    # A restart between storing and sending leaves a pending row with no sent_at;
+    # PR #44 keeps ending those too, counted from creation.
+    lost = (clock.now() - timedelta(seconds=301)).isoformat()
+    _seed_running(db, brand, status="pending", created_at=lost)
+
+    videos.resume_video_generations(db)
+
+    [stored] = db.rows("generations")
+    assert (stored["status"], stored["error_code"]) == ("failed", "INTERRUPTED")
 
 
 @pytest.mark.asyncio

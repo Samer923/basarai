@@ -107,9 +107,11 @@ def _write_brand_row(query) -> dict:
         raise
 
 
-def _remove_quietly(client: Client, path: str, context: str) -> None:
+def _remove_quietly(
+    client: Client, path: str, context: str, bucket: str = settings.STORAGE_BUCKET
+) -> None:
     try:
-        client.storage.from_(settings.STORAGE_BUCKET).remove([path])
+        client.storage.from_(bucket).remove([path])
     except Exception as e:
         logger.warning(f"Failed to delete {context} {path}: {e}", exc_info=True)
 
@@ -186,19 +188,22 @@ def rename_brand(client: Client, user_id: str, brand_id: UUID | str, name: str) 
 
 
 def delete_brand(client: Client, user_id: str, brand_id: UUID | str, confirm_name: str) -> None:
-    """Delete a Brand with its stored images, logo and Provider Key secrets."""
+    """Delete a Brand with its stored images, videos, logo and Provider Key secrets."""
     brand = get_owned_brand_row(client, user_id, brand_id)
     if confirm_name != brand["name"]:
         raise ValidationError("NAME_MISMATCH", "Confirmation name does not match brand name")
     gen_result = (
         client.table("generations")
-        .select("image_path")
+        .select("image_path, video_path, poster_path")
         .eq("brand_id", str(brand_id))
-        .not_.is_("image_path", "null")
         .execute()
     )
     for gen in gen_result.data or []:
-        _remove_quietly(client, gen["image_path"], "generation image")
+        if gen.get("image_path"):
+            _remove_quietly(client, gen["image_path"], "generation image")
+        for path in (gen.get("video_path"), gen.get("poster_path")):
+            if path:
+                _remove_quietly(client, path, "generation video", settings.VIDEO_STORAGE_BUCKET)
 
     if brand.get("logo_path"):
         _remove_quietly(client, brand["logo_path"], "logo")
